@@ -30,6 +30,7 @@
 #include "addonsui.h"
 #include "pluginsui.h"
 #include "login.h"
+#include "nuvem.h"
 #include "sessao.h"
 #include "perfis.h"
 #include "fontevolta.h"
@@ -860,6 +861,7 @@ static int iniciarPoliticaFonte(int preferida, int manual) {
 #include <stdio.h>
 
 static Tela tela = TELA_HOME;
+static int semServidor = 0;
 #ifdef NV_LINUX_DESKTOP
 static int uiPreview;
 #endif
@@ -3822,7 +3824,15 @@ int app_iniciar(const char *dirArte) {
     printf("[linux] UI preview: no account sync or video playback\n");
   } else
 #endif
-  if (sessao_logada()) {
+  if (!nuvem_pronta()) {
+    semServidor = 1;
+    tela = TELA_HOME;
+    perfilAntes = perfis_ativo();
+    perfilAbrirSessao(perfilAntes);
+    perfilsel_continuar_ativo();
+    printf("[app] sem servidor configurado: abrindo Home local sem login\n");
+    fflush(stdout);
+  } else if (sessao_logada()) {
     tela = TELA_HOME;
     // Com sessao gravada o ciclo comeca no arranque: e ele que traz os addons
     // e o Trakt da pessoa, sem os quais a home mostra so o que veio no pacote.
@@ -4964,7 +4974,7 @@ void app_atualizar(float dt, Uint32 agora) {
   // Sessao perdida no meio do uso (renovacao recusada): voltar ao login e a
   // unica saida honesta. Continuar na home mostraria o catalogo de exemplo do
   // pacote como se fosse o da pessoa.
-  if (!sessao_logada()
+  if (!sessao_logada() && !semServidor
 #ifdef NV_LINUX_DESKTOP
       && !uiPreview
 #endif
@@ -7547,7 +7557,7 @@ int app_zap_ativo(void) {
 }
 int app_central_pode(void) {
   if (central_aberta()) return 1;   // o CH+ que fecha passa pelo mesmo caminho
-  return tela != TELA_LOGIN && tela != TELA_ESCOLHA_PERFIL && login_concluido() &&
+  return tela != TELA_LOGIN && tela != TELA_ESCOLHA_PERFIL && (login_concluido() || semServidor) &&
          perfilsel_concluido() && !registro_aberto() && !spot_aberto() &&
          !teclado_aberto() && !diagnostico_intro_aberto() && !novidades20_aberto() &&
          !novidades201_aberto() && !novidades202_aberto() && !novcartao_aberto() && !dicascontrole_ocupado();
