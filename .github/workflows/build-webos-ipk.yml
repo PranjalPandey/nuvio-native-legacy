@@ -240,17 +240,19 @@ jobs:
             -Wl,--export-dynamic-symbol=pthread_create -Wl,--exclude-libs,ALL
 
           # Verify non-empty configured keys made it into the binary (never print values).
+          strings nuvio-proto.arm > /tmp/nuvio-strings.txt 2>/dev/null || true
           while IFS='=' read -r NOME VALOR; do
             [ -z "$NOME" ] && continue
             if [ -z "$VALOR" ]; then
               echo "note: $NOME is empty"
               continue
             fi
-            if ! strings nuvio-proto.arm 2>/dev/null | grep -qF -- "$VALOR"; then
+            if ! grep -qF -- "$VALOR" /tmp/nuvio-strings.txt; then
               echo "ABORTED: $NOME was not embedded into nuvio-proto.arm" >&2
               exit 1
             fi
           done < "$ENVF"
+          rm -f /tmp/nuvio-strings.txt
 
           # Stage DV7 & DTS runtime assets matching tools/arm.sh
           rm -rf deploy/app/licenses/dv7
@@ -299,8 +301,8 @@ jobs:
           mv -f "$RAW_IPK" "$IPK_PATH"
 
           # Verify contents inside data.tar.gz inside the ar archive
-          LISTA=$(cd "$PALCO" && ar x "$GITHUB_WORKSPACE/$IPK_PATH" && tar tzf data.tar.gz)
-          [ -n "$LISTA" ] || { echo "ABORTED: could not inspect IPK contents" >&2; exit 1; }
+          (cd "$PALCO" && ar x "$GITHUB_WORKSPACE/$IPK_PATH" && tar tzf data.tar.gz > "$PALCO/lista.txt")
+          [ -s "$PALCO/lista.txt" ] || { echo "ABORTED: could not inspect IPK contents" >&2; exit 1; }
 
           MODO=$(cd "$PALCO" && tar tvzf data.tar.gz | awk '/\/nuvio-proto$/ {print $1}')
           if [ "$MODO" != "-rwxr-xr-x" ]; then
@@ -311,7 +313,7 @@ jobs:
           for f in lib/dts-starfish-webos3.so lib/dts-starfish-webos4.so \
                    licenses/dts/COPYING.LGPLv2.1 licenses/dts/SOURCE.txt \
                    licencas/p2p-avisos.txt; do
-            printf '%s\n' "$LISTA" | grep -qE "(^|/)$f$" || {
+            grep -qE "(^|/)$f$" "$PALCO/lista.txt" || {
               echo "ABORTED: IPK missing required file $f" >&2
               exit 1
             }
