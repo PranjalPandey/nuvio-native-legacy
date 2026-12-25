@@ -790,7 +790,13 @@ extern float nv_cor_fundo_viva[3];   // corviva.c
 // fallback do YouTube, contada a partir da espera: esperar quatro segundos
 // fazia o hero parecer parado na Samsung, e a janela total continua finita
 // para que a rotacao nunca dependa da rede.
+#ifdef NV_WEBOS
+// webOS resolves Apple (multi-hop HTTPS) and IMDb natively; allow extra margin
+// on top of the Hero wait before giving up on the focused title.
+#define NV_TRAILER_HERO_JANELA_MS 4500
+#else
 #define NV_TRAILER_HERO_JANELA_MS 2000
+#endif
 // Depois de criar o elemento, seguramos o card enquanto ele prepara. Se a
 // rede/browser nao produzir `playing` nesse prazo, a arte volta e o carrossel
 // pode seguir para o proximo titulo. 5000 e nao 3500: no emulador Tizen 10 a

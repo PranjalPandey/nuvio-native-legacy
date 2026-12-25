@@ -1597,6 +1597,8 @@ static void chamarEm(const char *servico, const char *metodo,
 
 static void protegerScreensaver(void);
 static int modoLoad;   // video_modo_live_consumir do load em curso
+static int trailerProxima, trailerSessao;
+void video_definir_trailer(int sim) { trailerProxima = sim ? 1 : 0; }
 static char cargaBufferPadrao[NV_MEDIA_URL_MAX + 4096];
 static int bufferCustom;
 static int aoCarregar(LSHandle *h, LSMessage *m, void *u);
@@ -2346,6 +2348,8 @@ int video_tocar(const char *url) {
   fflush(stdout);
   // O modo vale para esta fonte e para os recarregar dela (tocarInterno).
   modoLoad = video_modo_live_consumir();
+  trailerSessao = trailerProxima;
+  trailerProxima = 0;
   nv_recon_zerar(&recon);
   reconPermitida = reconProxima; reconProxima = 0;
   reconIniciou = 0; reconErroPend = 0; fonteTocou = 0;
@@ -2744,7 +2748,7 @@ static int tocarInterno(const char *url, int comDV) {
   const char *loadUrl=url;
   // Recheck available RAM immediately before creating the read-ahead ring.
   // Keep the official floor active; the proxy replaces custom native buffering.
-  int ownBuffer = !modoLoad && moviebuffer_url(url,cabsHttp,
+  int ownBuffer = !modoLoad && !trailerSessao && moviebuffer_url(url,cabsHttp,
       cacheboost_buffer_mb(ajustes_buffer_preset(),memlog_livre_mb()),
       bufferedUrl,sizeof bufferedUrl);
   if(ownBuffer)loadUrl=bufferedUrl;
@@ -2752,7 +2756,7 @@ static int tocarInterno(const char *url, int comDV) {
     montarHttpHeader(hh, sizeof hh);
     montarCarga(carga, sizeof carga, nv_media_url(loadUrl), modoLoad, dolby, hh,
                 expWin[0] ? expWin : "window_id_dummy",
-                ownBuffer ? 0 : ajustes_buffer_preset(), memlog_livre_mb());
+                (ownBuffer || trailerSessao) ? 0 : ajustes_buffer_preset(), memlog_livre_mb());
     bufferCustom = strstr(carga, "\"userBufferCtrl\":true") != NULL;
     if (bufferCustom)
       montarCarga(cargaBufferPadrao, sizeof cargaBufferPadrao, nv_media_url(loadUrl), modoLoad,

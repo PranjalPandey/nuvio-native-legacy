@@ -393,7 +393,7 @@ static int    trailerTentado = 0;
 // proximo degrau uma vez.
 static int    trailerEtapa = 0;
 static Uint32 trailerPrazo = 0;
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(NV_WEBOS)
 // 1 = the chain began with the dubbed YouTube trailer: fallback is Apple -> IMDb.
 static int    trailerDublado = 0;
 // 1 = the chain is the fullscreen "Watch trailer": same fallback, reopened fullscreen.
@@ -552,14 +552,16 @@ static const char *trailerFonte(int k, int *qual, int cheia) {
 // A URL que a fonte `qual` tem para o titulo agora, ou NULL. E o degrau
 // seguinte do prazo do fundo (detail_atualizar): la a ordem ja foi decidida,
 // so falta saber se aquela fonte tem o que tocar.
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(NV_WEBOS)
 static const char *trailerUrlDaFonte(int qual) {
   const CatItem *ci = cat_item(idx);
   switch (qual) {
     case TRF_APPLE: return ci && ci->imdb[0] ? trailerapple_url(ci->imdb) : NULL;
-    case TRF_IMDB:  return ci && ci->imdb[0] && trailerfonte_imdb_tizen() ? trailerimdb_url(ci->imdb, NULL) : NULL;
+    case TRF_IMDB:  return ci && ci->imdb[0] && (!trailerfonte_tizen() || trailerfonte_imdb_tizen()) ? trailerimdb_url(ci->imdb, NULL) : NULL;
+#ifdef __EMSCRIPTEN__
     case TRF_YOUTUBE:
       return extras_n_trailers() > 0 && extras_trailer_yt(0)[0] ? extras_trailer_yt(0) : NULL;
+#endif
     default: return NULL;
   }
 }
@@ -1586,6 +1588,9 @@ static void abrirInterno(const HomeItem *it) {
   colListaScroll = colListaVel = 0.0f; pedAbrir = -1; ratTemp = 0; ratSinc = 0;
   trailerDesde = 0; trailerTentado = 0; trailerFade = 0.0f;
   trailerEtapa = 0; trailerPrazo = 0;
+#if defined(__EMSCRIPTEN__) || defined(NV_WEBOS)
+  trailerDublado = 0; trailerEtapaCheia = 0;
+#endif
   trailerSemFonteLogado = 0;
   trailercinema_zerar(&trailerCinema);
   idx = it->indice;
@@ -2689,6 +2694,10 @@ static int acaoEm(int n) {
 // Toca o trailer `k` em TELA CHEIA (o OK numa miniatura da fileira e o botao
 // "Assistir trailer" da linha de acoes passam por aqui). Voltar fecha o trailer
 // (trailer_evento) e a pagina continua com o mesmo foco.
+#if defined(__EMSCRIPTEN__) || defined(NV_WEBOS)
+static void trailerTentarProximo(Uint32 agora, int errou);
+#endif
+
 static void tocarTrailerCheio(int k) {
   int qual = 0;
   const char *u = trailer_suportado() ? trailerFonte(k, &qual, 1) : NULL;
@@ -2696,12 +2705,13 @@ static void tocarTrailerCheio(int k) {
     GfxRect tela = { 0, 0, NV_TELA_W, NV_TELA_H };
     trailerEtapa = 0; trailerPrazo = 0;   // tela cheia: so o teclado fecha
     trailer_abrir(u, tela, ajustes_trailer_som(), 1);
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(NV_WEBOS)
     // Same deadline/fallback ladder as autoplay (trailerEscada), fullscreen.
     trailerEtapa = qual;
     trailerDublado = qual == TRF_YOUTUBE;
     trailerEtapaCheia = 1;
     trailerPrazo = SDL_GetTicks() + NV_TRAILER_PREPARA_MS;
+    if (!trailer_aberto()) trailerTentarProximo(SDL_GetTicks(), 1);
 #endif
   }
 #ifdef __EMSCRIPTEN__
@@ -2721,7 +2731,32 @@ static void tocarTrailerCheio(int k) {
 #endif
 }
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(NV_WEBOS)
+static void trailerTentarProximo(Uint32 agora, int errou) {
+  int (*depois)(int, int, int) = trailerDublado ? trailerfonte_depois_dublado : trailerfonte_depois;
+  int prox = depois(trailerfonte_ajuste(), trailerfonte_tizen(), trailerEtapa);
+  for (;;) {
+    const char *seg = NULL;
+    while (prox && !(seg = trailerUrlDaFonte(prox)))
+      prox = depois(trailerfonte_ajuste(), trailerfonte_tizen(), prox);
+    printf("[trailer] detalhe: %s %d ms (%s, estado %d), %s%s\n",
+           errou ? "erro em" : "sem playing em", NV_TRAILER_PREPARA_MS,
+           trailerfonte_nome(trailerEtapa), trailer_estado(),
+           seg ? "tenta " : "fica a arte", seg ? trailerfonte_nome(prox) : "");
+    fflush(stdout);
+    if (trailer_aberto()) trailer_fechar();
+    if (!seg) { trailerEtapa = -1; trailerPrazo = 0; return; }
+    {
+      GfxRect tela = { 0, 0, NV_TELA_W, NV_TELA_H };
+      trailer_abrir(seg, tela, ajustes_trailer_som(), trailerEtapaCheia);
+    }
+    trailerEtapa = prox;
+    if (trailer_aberto()) { trailerPrazo = agora + NV_TRAILER_PREPARA_MS; return; }
+    errou = 1;
+    prox = depois(trailerfonte_ajuste(), trailerfonte_tizen(), trailerEtapa);
+  }
+}
+
 static void trailerEscada(Uint32 agora, int topo) {
   // O PRAZO. Tocou: o prazo morre (buffering depois de `playing` nao e
   // falha). Nao tocou a tempo, ou o elemento deu erro (trailer_atualizar
@@ -2737,26 +2772,7 @@ static void trailerEscada(Uint32 agora, int topo) {
     int errou = !trailer_aberto() && trailer_falhou();
     if (trailer_aberto() && trailer_tocando()) trailerPrazo = 0;
     if ((venceu || errou) && (topo || trailerEtapaCheia)) {
-      // A PROXIMA DA ORDEM QUE TEM TRAILER: Apple -> IMDb -> YouTube na
-      // Samsung (#136). Uma fonte da ordem sem trailer para o titulo e
-      // pulada, nao encerra a fila.
-      int (*depois)(int, int, int) = trailerDublado ? trailerfonte_depois_dublado : trailerfonte_depois;
-      int prox = depois(trailerfonte_ajuste(), trailerfonte_tizen(), trailerEtapa);
-      const char *seg = NULL;
-      while (prox && !(seg = trailerUrlDaFonte(prox)))
-        prox = depois(trailerfonte_ajuste(), trailerfonte_tizen(), prox);
-      printf("[trailer] detalhe: %s %d ms (%s, estado %d), %s%s\n",
-             errou ? "erro em" : "sem playing em", NV_TRAILER_PREPARA_MS,
-             trailerfonte_nome(trailerEtapa), trailer_estado(),
-             seg ? "tenta " : "fica a arte", seg ? trailerfonte_nome(prox) : "");
-      fflush(stdout);
-      if (trailer_aberto()) trailer_fechar();
-      if (seg) {
-        GfxRect tela = { 0, 0, NV_TELA_W, NV_TELA_H };
-        trailer_abrir(seg, tela, ajustes_trailer_som(), trailerEtapaCheia);
-        trailerEtapa = prox;
-        trailerPrazo = agora + NV_TRAILER_PREPARA_MS;
-      } else { trailerEtapa = -1; trailerPrazo = 0; }
+      trailerTentarProximo(agora, errou);
     } else if (!trailer_aberto() && !errou) {
       trailerEtapa = 0; trailerPrazo = 0;   // fechou por fim ou por navegacao
     }
@@ -3785,17 +3801,18 @@ static void detail_atualizar_(float dt, Uint32 agora) {
         GfxRect tela = { 0, 0, NV_TELA_W, NV_TELA_H };
         trailerTentado = 1;
         trailer_abrir(u, tela, ajustes_trailer_som(), 0);
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(NV_WEBOS)
         // A etapa e a FONTE aberta (TRF_*), para o prazo saber qual e a
         // proxima na ordem do ajuste (trailerfonte_depois).
         trailerEtapa = qual;
         trailerDublado = qual == TRF_YOUTUBE;
         trailerEtapaCheia = 0;
         trailerPrazo = agora + NV_TRAILER_PREPARA_MS;
+        if (!trailer_aberto()) trailerTentarProximo(agora, 1);
 #endif
       }
     }
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(NV_WEBOS)
     trailerEscada(agora, topo);
 #endif
     // trailer_mostra_video: no .tpk a arte fica ate o recorte do zoom

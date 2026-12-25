@@ -7,6 +7,9 @@
 #include "extras.h"
 #include "linguas.h"
 #include "video.h"      // trailer_osd_desenhar reads video_pos/duracao on every target
+#ifdef NV_WEBOS
+#include "video_dvretry.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -446,6 +449,14 @@ void trailer_abrir(const char *fonte, GfxRect r, int som, int modoCheia) {
   if (!trailer_js_abrir(fonte, r.x, r.y, r.w, r.h, som, ajustes_trailer_zoom(), NV_REC_URL)) return;
 #else
   if (nova) {
+#ifdef NV_WEBOS
+    // Clear stale stream state from prior playback before opening a trailer.
+    video_definir_cabecalhos("");
+    video_definir_dv(0);
+    video_definir_mp4(nv_url_e_mp4(fonte));
+    video_definir_reconexao(0);
+    video_definir_trailer(1);
+#endif
     if (!falso && !video_tocar(fonte)) return;
 #ifdef NV_TPK
     video_tpk_trailer_marcar(1);

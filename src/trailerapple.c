@@ -79,6 +79,9 @@ static int lerDisco(Entrada *e) {
 #ifdef NV_TRAILER_SAMSUNG
   e->toca[0] = 0;
   if (fgets(linha, sizeof linha, f)) { linha[strcspn(linha, "\r\n")] = 0; if (strcmp(linha, "-")) snprintf(e->toca, sizeof e->toca, "%s", linha); }
+#else
+  e->toca[0] = 0;
+  e->tocaQual = -1;   // forca montarReduzido mesmo com qualidade padrao (0 = Maxima)
 #endif
   fclose(f);
   return 1;
@@ -131,10 +134,34 @@ static int atributo(const char *linha, const char *nome, char *dst, unsigned tam
 }
 
 #ifndef NV_TRAILER_SAMSUNG   /* so a LG monta o reduzido em disco */
-static int montarReduzido(const char *imdb, int teto, char *saida, unsigned tam) {
+static void resolverUri(const char *base, const char *rel, char *dst, unsigned tam) {
+  const char *fim, *barra;
+  if (!dst || !tam) return;
+  dst[0] = 0;
+  if (!rel || !rel[0]) return;
+  if (!strncmp(rel, "http://", 7) || !strncmp(rel, "https://", 8)) {
+    snprintf(dst, tam, "%s", rel);
+    return;
+  }
+  if (!base || (strncmp(base, "http://", 7) && strncmp(base, "https://", 8))) return;
+  if (rel[0] == '/') {
+    const char *p = strstr(base, "://");
+    p = p ? p + 3 : base;
+    fim = p + strcspn(p, "/?#");
+    snprintf(dst, tam, "%.*s%s", (int)(fim - base), base, rel);
+    return;
+  }
+  fim = base + strcspn(base, "?#");
+  barra = fim;
+  while (barra > base && barra[-1] != '/') barra--;
+  if (barra > base) snprintf(dst, tam, "%.*s%s", (int)(barra - base), base, rel);
+}
+
+static int montarReduzido(const char *imdb, int teto, const char *masterUrl, char *saida, unsigned tam) {
   char cm[600], cr[600], linha[2048];
   char melhorInf[2048] = "", melhorUri[1024] = "", melhorAudio[128] = "";
-  int melhorW = 0, melhorAvc = 0;
+  char audioFallback[2048] = "", audioDefault[2048] = "";
+  int melhorW = 0, melhorAvc = 0, melhorSdr = -1;
   FILE *f, *g;
 #ifdef NV_ANDROID
   // ANDROID: "Máxima" vira 1080p. Na TCL Smart TV Pro (Mali-G52) a variante
@@ -148,8 +175,8 @@ static int montarReduzido(const char *imdb, int teto, char *saida, unsigned tam)
   if (!cm[0] || !(f = fopen(cm, "r"))) return 0;
   // Passo 1: escolher a variante.
   while (fgets(linha, sizeof linha, f)) {
-    char res[32], cod[128], aud[128], uri[1024];
-    int w = 0, avc;
+    char res[32], cod[128], aud[128], uriRaw[1024], uri[1024];
+    int w = 0, avc, sdr;
     if (strncmp(linha, "#EXT-X-STREAM-INF:", 18)) continue;
     atributo(linha, "RESOLUTION", res, sizeof res);
     atributo(linha, "CODECS", cod, sizeof cod);
@@ -159,33 +186,72 @@ static int montarReduzido(const char *imdb, int teto, char *saida, unsigned tam)
     if (strstr(cod, "dvh1") || strstr(cod, "dvhe")) continue;
     if (teto && w > (teto >= 1080 ? 1920 : teto >= 720 ? 1280 : 864)) continue;
     avc = strstr(cod, "avc1") != NULL;
-    if (!fgets(uri, sizeof uri, f)) break;
-    uri[strcspn(uri, "\r\n")] = 0;
-    if (uri[0] == '#' || strncmp(uri, "http", 4)) continue;
-    if (w > melhorW || (w == melhorW && avc && !melhorAvc)) {
-      melhorW = w; melhorAvc = avc;
+    sdr = !(strstr(linha, "VIDEO-RANGE=PQ") || strstr(linha, "VIDEO-RANGE=HLG"));
+    uriRaw[0] = 0;
+    while (fgets(uriRaw, sizeof uriRaw, f)) {
+      uriRaw[strcspn(uriRaw, "\r\n")] = 0;
+      if (!uriRaw[0]) continue;
+      if (!strncmp(uriRaw, "#EXT-X-STREAM-INF:", 18)) { uriRaw[0] = 0; break; }
+      if (uriRaw[0] == '#') continue;
+      break;
+    }
+    if (!uriRaw[0] || uriRaw[0] == '#') continue;
+    resolverUri(masterUrl, uriRaw, uri, sizeof uri);
+    if (strncmp(uri, "http", 4)) continue;
+    if (sdr > melhorSdr ||
+        (sdr == melhorSdr && (w > melhorW || (w == melhorW && avc && !melhorAvc)))) {
+      melhorSdr = sdr; melhorW = w; melhorAvc = avc;
       snprintf(melhorInf, sizeof melhorInf, "%s", linha);
       snprintf(melhorUri, sizeof melhorUri, "%s", uri);
       snprintf(melhorAudio, sizeof melhorAudio, "%s", aud);
     }
   }
   if (!melhorW) { fclose(f); return 0; }
-  // Passo 2: escrever o reduzido com o grupo de audio da variante.
-  g = fopen(cr, "w");
-  if (!g) { fclose(f); return 0; }
-  fprintf(g, "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-INDEPENDENT-SEGMENTS\n");
+  // Passo 2: escolher a faixa de audio do grupo (prefere DEFAULT=YES e resolve URI relativa).
   rewind(f);
-  while (fgets(linha, sizeof linha, f)) {
-    char grp[128];
+  while (melhorAudio[0] && fgets(linha, sizeof linha, f)) {
+    char grp[128], uriRaw[1024], uriAbs[1024], saidaLinha[2048];
+    const char *alvo = linha;
     if (strncmp(linha, "#EXT-X-MEDIA:", 13)) continue;
     if (!strstr(linha, "TYPE=AUDIO")) continue;
     atributo(linha, "GROUP-ID", grp, sizeof grp);
-    if (melhorAudio[0] && !strcmp(grp, melhorAudio)) { fputs(linha, g); break; }
+    if (strcmp(grp, melhorAudio)) continue;
+    if (atributo(linha, "URI", uriRaw, sizeof uriRaw) && uriRaw[0] &&
+        strncmp(uriRaw, "http://", 7) && strncmp(uriRaw, "https://", 8)) {
+      const char *uPos = strstr(linha, "URI=\"");
+      resolverUri(masterUrl, uriRaw, uriAbs, sizeof uriAbs);
+      if (!uriAbs[0]) continue;
+      if (uPos) {
+        const char *uFim = strchr(uPos + 5, '"');
+        if (uFim) {
+          snprintf(saidaLinha, sizeof saidaLinha, "%.*s%s%s",
+                   (int)((uPos + 5) - linha), linha, uriAbs, uFim);
+          alvo = saidaLinha;
+        }
+      }
+    }
+    if (!audioFallback[0]) snprintf(audioFallback, sizeof audioFallback, "%s", alvo);
+    if (strstr(linha, "DEFAULT=YES")) {
+      snprintf(audioDefault, sizeof audioDefault, "%s", alvo);
+      break;
+    }
+  }
+  fclose(f);
+  g = fopen(cr, "w");
+  if (!g) return 0;
+  fprintf(g, "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-INDEPENDENT-SEGMENTS\n");
+  {
+    const char *ad = audioDefault[0] ? audioDefault : audioFallback;
+    if (ad[0]) {
+      size_t n = strlen(ad);
+      fprintf(g, "%s%s", ad, ad[n - 1] == '\n' ? "" : "\n");
+    }
   }
   fputs(melhorInf, g);
   fprintf(g, "%s\n", melhorUri);
-  fclose(g); fclose(f);
-  printf("[trailer] apple %s: variante %dpx %s (teto %d)\n", imdb, melhorW, melhorAvc ? "avc1" : "hvc1", teto);
+  if (ferror(g) || fclose(g) != 0) { remove(cr); return 0; }
+  printf("[trailer] apple %s: variante %dpx %s %s (teto %d)\n", imdb, melhorW,
+         melhorAvc ? "avc1" : "hvc1", melhorSdr ? "sdr" : "hdr", teto);
   fflush(stdout);
   snprintf(saida, tam, "file://%s", cr);
   return 1;
@@ -315,10 +381,11 @@ static void urlEncode(const char *s, char *dst, unsigned tam) {
 }
 
 static int anoDeEpoca(double ms) {
-  time_t t = (time_t)(ms / 1000.0);
+  time_t t;
   struct tm tmv;
-  if (ms <= 0) return 0;
-  gmtime_r(&t, &tmv);
+  if (ms == 0 || ms < -3.0e12 || ms > 4.0e12) return 0;
+  t = (time_t)(ms / 1000.0);
+  if (!gmtime_r(&t, &tmv)) return 0;
   return tmv.tm_year + 1900;
 }
 
@@ -423,6 +490,7 @@ static int buscarId(const char *titulo, int ano, int serie, char *id, unsigned t
   snprintf(url, sizeof url, UTS_HOST "/search?" UTS_QUERY "&searchTerm=%s", enc);
   corpo = rede_baixar_com(url, 12, CABS);
   if (!corpo) return -1;
+  if (!strstr(corpo, "\"shelves\"")) { free(corpo); return -1; }
   r = escolherNaBusca(corpo, titulo, ano, serie, id, tam, arte, tamArte);
   free(corpo);
   return r;
@@ -471,27 +539,62 @@ int trailerapple_arte(const char *imdb, const char *titulo, int ano, int serie,
   return modelo[0] ? 1 : 0;
 }
 
+static const char *objFim(const char *p, const char *fim) {
+  const char *q;
+  if (!p) return NULL;
+  q = strchr(p, ':');
+  if (!q || q >= fim) return NULL;
+  q++;
+  while (q < fim && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')) q++;
+  if (q >= fim || (*q != '{' && *q != '[')) return NULL;
+  return js_fim(q);
+}
+
+static const char *chaveDentro(const char *ini, const char *fim, const char *chave) {
+  const char *p;
+  if (!ini || !fim || ini >= fim) return NULL;
+  p = strstr(ini, chave);
+  return (p && p < fim) ? p : NULL;
+}
+
 // backgroundVideo primeiro (e o loop que a propria Apple toca atras do titulo
 // e traz o 4K mais vezes), movieClips depois. canvas.shelves NAO: e "mais como
 // este", trailer de OUTRO filme.
 static int hlsDe(const char *id, int serie, char *url, unsigned tam) {
   char u[1100];
   char *corpo;
-  const char *fim, *data, *content, *bg, *assets, *pl;
+  const char *fim, *data, *dataFim, *content, *contentFim, *bg, *bgFim, *assets, *assetsFim, *pl, *plFim;
   int ok = 0;
   snprintf(u, sizeof u, UTS_HOST "/%s/%s?" UTS_QUERY, serie ? "shows" : "movies", id);
   corpo = rede_baixar_com(u, 12, CABS);
   if (!corpo) return -1;
   fim = corpo + strlen(corpo);
   data = strstr(corpo, "\"data\"");
-  content = data ? strstr(data, "\"content\"") : NULL;
-  bg = content ? strstr(content, "\"backgroundVideo\"") : NULL;
-  assets = bg ? strstr(bg, "\"assets\"") : NULL;
-  if (assets && js_texto(assets, fim, "hlsUrl", url, tam) && url[0]) ok = 1;
-  if (!ok) {
-    pl = data ? strstr(data, "\"playables\"") : NULL;
-    if (pl) { const char *mc = strstr(pl, "\"movieClips\"");
-      if (mc && js_texto(mc, fim, "hlsUrl", url, tam) && url[0]) ok = 1; }
+  dataFim = objFim(data, fim);
+  if (data && dataFim) {
+    content = chaveDentro(data, dataFim, "\"content\"");
+    contentFim = objFim(content, dataFim);
+    if (content && contentFim) {
+      bg = chaveDentro(content, contentFim, "\"backgroundVideo\"");
+      bgFim = objFim(bg, contentFim);
+      assets = bg && bgFim ? chaveDentro(bg, bgFim, "\"assets\"") : NULL;
+      assetsFim = objFim(assets, bgFim);
+      if (assets && assetsFim && js_texto(assets, assetsFim, "hlsUrl", url, tam) &&
+          (!strncmp(url, "https://", 8) || !strncmp(url, "http://", 7))) ok = 1;
+    }
+    if (!ok) {
+      pl = chaveDentro(data, dataFim, "\"playables\"");
+      plFim = objFim(pl, dataFim);
+      if (pl && plFim) {
+        const char *mc = chaveDentro(pl, plFim, "\"movieClips\"");
+        const char *mcFim = objFim(mc, plFim);
+        if (mc && mcFim && js_texto(mc, mcFim, "hlsUrl", url, tam) &&
+            (!strncmp(url, "https://", 8) || !strncmp(url, "http://", 7))) ok = 1;
+      }
+    }
+  } else {
+    free(corpo);
+    return -1;
   }
   free(corpo);
   return ok;
@@ -533,10 +636,20 @@ static void *buscar(void *arg) {
     // O master vai para o disco: e dele que sai o reduzido de uma variante.
     // (Na Samsung o master nao vai ao <video>: ver varianteMidia.)
     char cm[600];
-    char *m = rede_baixar_com(url, 12, CABS);
+    char *m = rede_baixar_com(url, 12, NULL);
+    int gravou = 0;
     caminhoMaster(p->imdb, cm, sizeof cm, ".m3u8");
-    if (m && cm[0]) { FILE *g = fopen(cm, "w"); if (g) { fputs(m, g); fclose(g); } }
+    if (m && cm[0]) {
+      FILE *g = fopen(cm, "w");
+      if (g) {
+        size_t len = strlen(m);
+        int wrote = fwrite(m, 1, len, g) == len;
+        if (fclose(g) == 0 && wrote) gravou = 1;
+        else remove(cm);
+      }
+    }
     free(m);
+    if (!gravou) { semResposta = 1; url[0] = 0; }
   }
 #endif
   printf("[trailer] apple %s (%s %d): %s\n", p->imdb, p->titulo, ano,
@@ -560,10 +673,67 @@ static void *buscar(void *arg) {
   return NULL;
 }
 
+#ifdef NV_WEBOS
+#define TA_FILA_MAX 16
+static pthread_mutex_t filaMtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  filaCv = PTHREAD_COND_INITIALIZER;
+static Pedido *fila[TA_FILA_MAX];
+static int filaN, filaViva;
+static pthread_t filaFio;
+
+static void *lacoFila(void *arg) {
+  (void)arg;
+  for (;;) {
+    Pedido *p;
+    pthread_mutex_lock(&filaMtx);
+    while (!filaN) pthread_cond_wait(&filaCv, &filaMtx);
+    p = fila[--filaN];   // LIFO: resolve o titulo focado mais recente primeiro
+    pthread_mutex_unlock(&filaMtx);
+    buscar(p);
+  }
+  return NULL;
+}
+
+static int enfileirar(Pedido *p) {
+  Pedido *velho = NULL;
+  int falhou = 0;
+  pthread_mutex_lock(&filaMtx);
+  if (!filaViva) {
+    if (pthread_create(&filaFio, NULL, lacoFila, NULL) == 0) {
+      pthread_detach(filaFio);
+      filaViva = 1;
+    } else {
+      falhou = 1;
+    }
+  }
+  if (!falhou) {
+    if (filaN == TA_FILA_MAX) {
+      velho = fila[0];
+      memmove(&fila[0], &fila[1], (TA_FILA_MAX - 1) * sizeof fila[0]);
+      filaN--;
+    }
+    fila[filaN++] = p;
+    pthread_cond_signal(&filaCv);
+  }
+  pthread_mutex_unlock(&filaMtx);
+  if (velho) {
+    Entrada *ev;
+    trancar();
+    ev = achar(velho->imdb);
+    if (ev && ev->emVoo) ev->emVoo = 0;
+    destrancar();
+    free(velho);
+  }
+  return !falhou;
+}
+#endif
+
 void trailerapple_pedir(const char *imdb, const char *titulo, const char *meta, int serie) {
   Entrada *e;
   Pedido *p;
+#ifndef NV_WEBOS
   pthread_t f;
+#endif
   if (!imdb || !imdb[0] || !titulo || !titulo[0]) return;
   trancar();
   e = reservar(imdb);
@@ -586,14 +756,21 @@ void trailerapple_pedir(const char *imdb, const char *titulo, const char *meta, 
   e->emVoo = 1; e->respondeu = 0;
   destrancar();
   p = calloc(1, sizeof *p);
-  if (!p) return;
+  if (!p) { trancar(); e = achar(imdb); if (e) e->emVoo = 0; destrancar(); return; }
   snprintf(p->imdb, sizeof p->imdb, "%s", imdb);
   snprintf(p->titulo, sizeof p->titulo, "%s", titulo);
   snprintf(p->meta, sizeof p->meta, "%s", meta ? meta : "");
   p->serie = serie;
+#ifdef NV_WEBOS
+  if (!enfileirar(p)) { free(p); trancar(); e = achar(imdb); if (e) e->emVoo = 0; destrancar(); }
+#else
   if (pthread_create(&f, NULL, buscar, p) == 0) pthread_detach(f);
-  else { free(p); trancar(); e->emVoo = 0; destrancar(); }
+  else { free(p); trancar(); e = achar(imdb); if (e) e->emVoo = 0; destrancar(); }
+#endif
 }
+
+static char retBuf[4][600];
+static int retIdx;
 
 const char *trailerapple_url(const char *imdb) {
   Entrada *e;
@@ -603,16 +780,22 @@ const char *trailerapple_url(const char *imdb) {
   e = achar(imdb);
   if (e && valido(e) && e->url[0]) {
 #ifdef NV_TRAILER_SAMSUNG
-    r = e->toca[0] ? e->toca : NULL;
+    if (e->toca[0]) r = e->toca;
 #else
     int teto = ajustes_trailer_qualidade();
     if (e->tocaQual != teto) {
       e->tocaQual = teto;
-      if (!montarReduzido(imdb, teto, e->toca, sizeof e->toca)) e->toca[0] = 0;
+      if (!montarReduzido(imdb, teto, e->url, e->toca, sizeof e->toca)) e->toca[0] = 0;
     }
     // Sem reduzido, sem Apple: quem chama cai no IMDb.
-    r = e->toca[0] ? e->toca : NULL;
+    if (e->toca[0]) r = e->toca;
 #endif
+    if (r) {
+      char *slot = retBuf[retIdx];
+      retIdx = (retIdx + 1) % 4;
+      snprintf(slot, sizeof retBuf[0], "%s", r);
+      r = slot;
+    }
   }
   destrancar();
   return r;

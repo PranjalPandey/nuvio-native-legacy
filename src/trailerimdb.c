@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <sys/stat.h>
 
@@ -26,7 +27,7 @@ typedef struct {
   char imdb[16];
   int  n;
   int  alt[DEF_MAX];
-  char url[DEF_MAX][1024];
+  char url[DEF_MAX][2048];
   char nome[64];
   long expira;        // epoch; 0 = sem trailer (resposta negativa)
   int  emVoo, respondeu;
@@ -53,10 +54,19 @@ static Entrada *reservar(const char *imdb) {
   return e;
 }
 
-// "Expires=1790035589" dentro da URL assinada.
+// "Expires=1790035589" dentro da URL assinada (case-insensitive).
+// Sem parametro Expires=, usa TTL curto (2 h) para nao descartar URL valida.
 static long expiraDe(const char *url) {
-  const char *p = strstr(url, "Expires=");
-  return p ? atol(p + 8) : 0;
+  const char *p = url;
+  if (!url || !url[0]) return 0;
+  for (; *p; p++) {
+    if ((p == url || p[-1] == '?' || p[-1] == '&') &&
+        (*p == 'E' || *p == 'e') && !strncasecmp(p, "Expires=", 8)) {
+      long v = atol(p + 8);
+      if (v > 0) return v;
+    }
+  }
+  return (long)time(NULL) + 7200;
 }
 
 static void caminhoDisco(const char *imdb, char *dst, unsigned tam) {
@@ -69,7 +79,7 @@ static void caminhoDisco(const char *imdb, char *dst, unsigned tam) {
 
 // Formato: linha 1 "expira nome", depois uma linha "altura url" por definicao.
 static int lerDisco(Entrada *e) {
-  char c[600], linha[1200];
+  char c[600], linha[2200];
   FILE *f;
   caminhoDisco(e->imdb, c, sizeof c);
   if (!c[0] || !(f = fopen(c, "r"))) return 0;
@@ -109,36 +119,57 @@ static int valido(const Entrada *e) {
 }
 
 // Recolhe todos os MP4 de playbackURLs (uma URL por definicao) em `e`, em
-// ordem decrescente de altura. Devolve a maior altura, 0 sem MP4.
+// ordem decrescente de altura. Percorre ate 5 primaryVideos ate achar o
+// primeiro no com MP4. Devolve a maior altura, 0 sem MP4.
 static int escolher(const char *json, Entrada *e) {
-  const char *no = strstr(json, "\"node\"");
   const char *fim = json + strlen(json);
-  const char *p;
+  const char *edge;
   e->n = 0;
-  if (!no) return 0;
-  { const char *n2 = strstr(no, "\"name\"");
-    if (n2 && n2 < fim) js_texto(n2, fim, "value", e->nome, sizeof e->nome); }
-  p = js_array(no, fim, "playbackURLs");
-  for (; p; p = js_prox(js_fim(p))) {
-    const char *pe = js_fim(p);
-    char mime[16], def[16], u[1024];
-    int alt, i, j;
-    js_texto(p, pe, "videoMimeType", mime, sizeof mime);
-    js_texto(p, pe, "videoDefinition", def, sizeof def);
-    if (strcmp(mime, "MP4")) continue;
-    // "DEF_1080p", "DEF_720p", "DEF_480p"; "DEF_SD" conta como 360.
-    alt = !strcmp(def, "DEF_SD") ? 360 : atoi(def + (strncmp(def, "DEF_", 4) ? 0 : 4));
-    if (alt <= 0) continue;
-    if (!js_texto(p, pe, "url", u, sizeof u)) continue;
-    for (i = 0; i < e->n && e->alt[i] > alt; i++) ;
-    if (i < e->n && e->alt[i] == alt) continue;
-    if (e->n >= DEF_MAX) { if (i >= DEF_MAX) continue; e->n = DEF_MAX - 1; }
-    for (j = e->n; j > i; j--) { e->alt[j] = e->alt[j - 1]; memcpy(e->url[j], e->url[j - 1], sizeof e->url[j]); }
-    e->alt[i] = alt;
-    snprintf(e->url[i], sizeof e->url[i], "%s", u);
-    e->n++;
+  edge = js_array(json, fim, "edges");
+  if (!edge) {
+    // fallback para fixture/formato antigo com "node" direto
+    const char *no = strstr(json, "\"node\"");
+    if (!no) return 0;
+    edge = no;
   }
-  return e->n ? e->alt[0] : 0;
+  for (; edge; edge = js_prox(js_fim(edge))) {
+    const char *ef = (*edge == '{') ? js_fim(edge) : fim;
+    const char *no = strstr(edge, "\"node\"");
+    const char *nf, *p;
+    if (!no || no >= ef) continue;
+    no = strchr(no, '{');
+    if (!no || no >= ef) continue;
+    nf = js_fim(no);
+    if (nf > ef) nf = ef;
+    e->n = 0;
+    snprintf(e->nome, sizeof e->nome, "Trailer");
+    { const char *n2 = strstr(no, "\"name\"");
+      if (n2 && n2 < nf) js_texto(n2, nf, "value", e->nome, sizeof e->nome); }
+    p = js_array(no, nf, "playbackURLs");
+    for (; p; p = js_prox(js_fim(p))) {
+      const char *pe = js_fim(p);
+      char mime[24], def[16], u[2048];
+      int alt, i, j;
+      mime[0] = def[0] = u[0] = 0;
+      js_texto(p, pe, "videoMimeType", mime, sizeof mime);
+      js_texto(p, pe, "videoDefinition", def, sizeof def);
+      if (strcasecmp(mime, "MP4") && strcasecmp(mime, "video/mp4")) continue;
+      // "DEF_1080p", "DEF_720p", "DEF_480p"; "DEF_SD" conta como 360.
+      alt = !strcmp(def, "DEF_SD") ? 360 : atoi(def + (strncmp(def, "DEF_", 4) ? 0 : 4));
+      if (alt <= 0) continue;
+      if (!js_texto(p, pe, "url", u, sizeof u)) continue;
+      for (i = 0; i < e->n && e->alt[i] > alt; i++) ;
+      if (i < e->n && e->alt[i] == alt) continue;
+      if (e->n >= DEF_MAX) { if (i >= DEF_MAX) continue; e->n = DEF_MAX - 1; }
+      for (j = e->n; j > i; j--) { e->alt[j] = e->alt[j - 1]; memcpy(e->url[j], e->url[j - 1], sizeof e->url[j]); }
+      e->alt[i] = alt;
+      snprintf(e->url[i], sizeof e->url[i], "%s", u);
+      e->n++;
+    }
+    if (e->n) return e->alt[0];
+    if (*edge != '{') break;
+  }
+  return 0;
 }
 
 static void *buscar(void *arg) {
@@ -148,7 +179,6 @@ static void *buscar(void *arg) {
   Entrada lida;
   static const char *const cabs[] = {
     "Accept: application/json",
-    "Content-Type: application/json",
     "Referer: https://www.imdb.com/",
     NULL };
   Entrada *e;
@@ -156,7 +186,7 @@ static void *buscar(void *arg) {
   free(arg);
   // %7B = {  %22 = "  %28 = (  %29 = )  %3A = :  %7D = }
   snprintf(consulta, sizeof consulta,
-    "https://api.graphql.imdb.com/?query=%%7Btitle%%28id%%3A%%22%s%%22%%29%%7BprimaryVideos%%28first%%3A1%%29%%7Bedges%%7Bnode%%7Bname%%7Bvalue%%7DplaybackURLs%%7Burl%%20videoMimeType%%20videoDefinition%%7D%%7D%%7D%%7D%%7D%%7D",
+    "https://api.graphql.imdb.com/?query=%%7Btitle%%28id%%3A%%22%s%%22%%29%%7BprimaryVideos%%28first%%3A5%%29%%7Bedges%%7Bnode%%7Bname%%7Bvalue%%7DplaybackURLs%%7Burl%%20videoMimeType%%20videoDefinition%%7D%%7D%%7D%%7D%%7D%%7D",
     imdb);
 #ifdef __EMSCRIPTEN__
   // SAMSUNG (#136): o navegador nao deixa por o Referer e a API nao manda
@@ -172,9 +202,10 @@ static void *buscar(void *arg) {
 #endif
   memset(&lida, 0, sizeof lida);
   snprintf(lida.nome, sizeof lida.nome, "Trailer");
+  int respostaValida = corpo && strstr(corpo, "\"title\"") != NULL && strstr(corpo, "\"errors\"") == NULL;
   { int alt = corpo ? escolher(corpo, &lida) : 0;
     printf("[trailer] imdb %s: %s%dp (%d definicoes)\n", imdb,
-           !corpo ? "sem resposta " : alt ? "MP4 ate " : "sem trailer ", alt, lida.n);
+           !corpo ? "sem resposta " : alt ? "MP4 ate " : !respostaValida ? "erro graphql " : "sem trailer ", alt, lida.n);
     fflush(stdout); }
   trancar();
   e = reservar(imdb);
@@ -183,18 +214,75 @@ static void *buscar(void *arg) {
   memcpy(e->alt, lida.alt, sizeof e->alt);
   memcpy(e->url, lida.url, sizeof e->url);
   snprintf(e->nome, sizeof e->nome, "%s", lida.nome);
-  // Sem resposta: nao grava (tenta de novo na proxima abertura). Sem trailer:
-  // vale um dia. Com trailer: vale ate a assinatura vencer.
-  e->expira = !corpo ? 0 : e->n ? expiraDe(e->url[0]) : (long)time(NULL) + 86400;
-  if (corpo) gravarDisco(e);
+  // Sem resposta ou erro GraphQL: nao grava (tenta de novo na proxima abertura).
+  // Sem trailer valido: vale um dia. Com trailer: vale ate a assinatura vencer.
+  e->expira = lida.n ? expiraDe(e->url[0]) : respostaValida ? (long)time(NULL) + 86400 : 0;
+  if (lida.n || respostaValida) gravarDisco(e);
   destrancar();
   free(corpo);
   return NULL;
 }
 
+#ifdef NV_WEBOS
+#define TR_FILA_MAX 16
+static pthread_mutex_t filaMtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  filaCv = PTHREAD_COND_INITIALIZER;
+static char *fila[TR_FILA_MAX];
+static int filaN, filaViva;
+static pthread_t filaFio;
+
+static void *lacoFila(void *arg) {
+  (void)arg;
+  for (;;) {
+    char *id;
+    pthread_mutex_lock(&filaMtx);
+    while (!filaN) pthread_cond_wait(&filaCv, &filaMtx);
+    id = fila[--filaN];   // LIFO: resolve o titulo focado mais recente primeiro
+    pthread_mutex_unlock(&filaMtx);
+    buscar(id);
+  }
+  return NULL;
+}
+
+static int enfileirar(char *id) {
+  char *velho = NULL;
+  int falhou = 0;
+  pthread_mutex_lock(&filaMtx);
+  if (!filaViva) {
+    if (pthread_create(&filaFio, NULL, lacoFila, NULL) == 0) {
+      pthread_detach(filaFio);
+      filaViva = 1;
+    } else {
+      falhou = 1;
+    }
+  }
+  if (!falhou) {
+    if (filaN == TR_FILA_MAX) {
+      velho = fila[0];
+      memmove(&fila[0], &fila[1], (TR_FILA_MAX - 1) * sizeof fila[0]);
+      filaN--;
+    }
+    fila[filaN++] = id;
+    pthread_cond_signal(&filaCv);
+  }
+  pthread_mutex_unlock(&filaMtx);
+  if (velho) {
+    Entrada *ev;
+    trancar();
+    ev = achar(velho);
+    if (ev && ev->emVoo) ev->emVoo = 0;
+    destrancar();
+    free(velho);
+  }
+  return !falhou;
+}
+#endif
+
 void trailerimdb_pedir(const char *imdb) {
   Entrada *e;
+#ifndef NV_WEBOS
   pthread_t f;
+#endif
   char *arg;
   if (!imdb || strncmp(imdb, "tt", 2)) return;
   trancar();
@@ -204,9 +292,13 @@ void trailerimdb_pedir(const char *imdb) {
   e->emVoo = 1; e->respondeu = 0;
   destrancar();
   arg = strdup(imdb);
-  if (!arg) return;
+  if (!arg) { trancar(); e = achar(imdb); if (e) e->emVoo = 0; destrancar(); return; }
+#ifdef NV_WEBOS
+  if (!enfileirar(arg)) { free(arg); trancar(); e = achar(imdb); if (e) e->emVoo = 0; destrancar(); }
+#else
   if (pthread_create(&f, NULL, buscar, arg) == 0) pthread_detach(f);
-  else { free(arg); trancar(); e->emVoo = 0; destrancar(); }
+  else { free(arg); trancar(); e = achar(imdb); if (e) e->emVoo = 0; destrancar(); }
+#endif
 }
 
 const char *trailerimdb_url(const char *imdb, const char **nome) {

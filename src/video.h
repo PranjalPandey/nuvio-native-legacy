@@ -282,6 +282,11 @@ int    video_terminou(void); // 1 depois do fim de fluxo (endOfStream) da fonte 
 // 1 depois que OUTRO app tomou o video da TV nesta sessao (so o .tpk sabe:
 // "interrompido: ResourceConflict" do host). Pegajoso ate o fim da sessao.
 int    video_conflito_recurso(void);
+#ifdef NV_WEBOS
+// Marks the next video_tocar() as a short trailer load (skips moviebuffer
+// loopback probe and custom userBufferCtrl pre-buffering).
+void   video_definir_trailer(int sim);
+#endif
 #ifdef NV_TPK
 void   video_tpk_log_host(const char *linha);   // tpk.c repassa cada linha do host
 int    video_tpk_codec_recusado(const char *codecId);  // #313: DTS/TrueHD/MLP, que a Samsung nao toca
