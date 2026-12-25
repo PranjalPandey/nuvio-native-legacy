@@ -65,6 +65,8 @@
 #include "simklauth.h"
 #include "discord.h"
 #include "simkl.h"
+#include "wetrakrauth.h"
+#include "wetrakr.h"
 #include "trakt.h"
 #include "qr.h"
 #include "atualizacao.h"
@@ -725,6 +727,7 @@ typedef enum {
   // Hero logo and information size (0 Normal, 1 Grande, 2 Muito grande). LOCAL, append-only.
   AJ_HERO_TAMANHO,
   AJ_HERO_PASTA_DETALHES, // Device-local folder hero details, append-only; on by default.
+  AJ_WETRAKR,             // WeTrakr account action (PR #4003); append-only.
   AJ_N
 } OpcaoId;
 _Static_assert(DEBRID_RD == 0 && DEBRID_TB == 1 && DEBRID_PM == 2 && DEBRID_AD == 3,
@@ -1047,7 +1050,7 @@ static const char *V_CW[]        = { "Card", "Largo", "P\xc3\xb4ster" };
 // tests/simkl_cw.sh confere rotulo por indice. O rotulo era "Ambas"
 // (ambas o que? #312); agora "Todas as fontes": o Simkl so entra com vinculo
 // feito, e a ajuda da linha diz a regra inteira. O valor gravado nao mudou.
-static const char *V_CW_FONTE[]  = { "Todas as fontes", "Conta Nuvio", "Trakt", "Simkl" };
+static const char *V_CW_FONTE[]  = { "Todas as fontes", "Conta Nuvio", "Trakt", "Simkl", "WeTrakr" };
 // `continueWatchingSortMode`, normalizado em normalizeContinueWatchingSortMode.
 static const char *V_CW_ORDEM[]  = { "Padrão", "Estilo streaming", "Separar futuros" };
 // Itens por fileira da Home (#163). O INDICE e o que fica gravado; o numero de
@@ -1104,7 +1107,8 @@ static const char *V_HERO_FONTE[] = {
 // sendo o Trakt. Com ele o "+" publica no Plan to Watch, e o Plan to Watch
 // passa a entrar nos Salvos (descoberta.c). Nomes em ajustes.h (AJ_SALVOS_*).
 static const char *V_SALVOS[]    = { "Lista do Nuvio", "Watchlist do Trakt",
-                                     "Plan to Watch do Simkl" };
+                                     "Plan to Watch do Simkl",
+                                     "Planning do WeTrakr" };
 // PAIS DA GRADE DO GUIA (#158). O indice e o gravado ("epgPaisLocal N"):
 // novos entram NO FIM. O nome de cada pais vai na propria lingua dele, que e
 // como quem mora la o procura numa lista, e dispensa traducao. O codigo na
@@ -1421,7 +1425,7 @@ static const Opcao OPCOES[AJ_N] = {
 
   ESC("Mostrar \"Continuar assistindo\"", V_LIGA, 2), // continueWatchingEnabled
   ESC("OK no card",                     V_CW_OK, 2),  // local, ver V_CW_OK
-  ESC("Fonte do \"Continuar assistindo\"", V_CW_FONTE, 4),   // local, ver V_CW_FONTE
+  ESC("Fonte do \"Continuar assistindo\"", V_CW_FONTE, 5),   // local, ver V_CW_FONTE
   ESC("Estilo do \"Continuar assistindo\"", V_CW, 3), // continueWatchingCardStyle
   ESC("Miniatura do episódio",      V_LIGA, 2),   // useEpisodeThumbnailsInCw
   ESC("Desfocar próximo episódio",  V_LIGA, 2),   // blurContinueWatchingNextUp
@@ -1492,7 +1496,7 @@ static const Opcao OPCOES[AJ_N] = {
   ACAO("Remover o Xtream"),
   LER("Conta Xtream"),
   ESC("Grade de programação",      V_EPG_PAIS, AJ_N_EPG_PAIS),
-  ESC("Fonte da biblioteca",        V_SALVOS, 3),
+  ESC("Fonte da biblioteca",        V_SALVOS, 4),
   ACAO("Trakt"),
   ACAO("Simkl"),
   ACAO("Sair da conta"),
@@ -1863,6 +1867,7 @@ static const Opcao OPCOES[AJ_N] = {
   ESC("Suavizar degradês", V_DEGRADES, 3),
   ESC("Tamanho do destaque", V_HERO_TAMANHO, 3),       // local: heroSizeLocal
   ESC("Mostrar detalhes da pasta no destaque", V_LIGA, 2),
+  ACAO("WeTrakr"),
 };
 
 // Nome de cada opcao no arquivo. O formato era POSICIONAL — uma linha por
@@ -2196,6 +2201,7 @@ static const char *CHAVE[] = {
   "suavizarDegradesLocal",
   "heroSizeLocal",
   "heroFolderDetailsLocal",
+  "-wetrakr",
 };
 // QUATRO VETORES PARALELOS indexados pelo mesmo enum AJ_*: OPCOES, CHAVE,
 // valor e as secoes. OPCOES ja e declarado [AJ_N], e `valor` aceita inicializacao
@@ -3156,7 +3162,7 @@ static int ajOpcaoDisponivel(int op) {
                    op == AJ_FONTE_PLUGINS_PERM || op == AJ_FONTE_REGEX_PADRAO ||
                    op == AJ_FONTE_REGEX_MODELO || op == AJ_ENQUETES ||
                    op == AJ_PERFIL_PESQ || op == AJ_PERFIL_EDITAR || op == AJ_PERFIL_INFANTIL ||
-                   op == AJ_TRAKT || op == AJ_SIMKL || op == AJ_DISCORD || op == AJ_SAIR)) return 0;
+                   op == AJ_TRAKT || op == AJ_SIMKL || op == AJ_WETRAKR || op == AJ_DISCORD || op == AJ_SAIR)) return 0;
   if (op == AJ_AMPLIAR_UI)
     return painel4k() && !telefoneui_ativo();
   if (op == AJ_ARTE_TOM) return valor[AJ_TEMA] == AJ_TEMA_DINAMICA;
@@ -3635,6 +3641,7 @@ void ajustes_definir_ocultar_nao_lancados(int ligado) {
 // dois casos; ver a nota de V_SALVOS e a de abertura de salvos.h.
 int ajustes_salvos_no_trakt(void)     { return ajustes_fonte_biblioteca() == AJ_SALVOS_TRAKT; }
 int ajustes_salvos_no_simkl(void)     { return ajustes_fonte_biblioteca() == AJ_SALVOS_SIMKL; }
+int ajustes_salvos_no_wetrakr(void)   { return ajustes_fonte_biblioteca() == AJ_SALVOS_WETRAKR; }
 // Setter para o explicador de primeira vez (salvosintro.c), que faz esta
 // pergunta antes de a pessoa chegar em Ajustes. Grava na hora: quem respondeu e
 // desligou a TV nao deve ser perguntado de novo.
@@ -3645,10 +3652,10 @@ void ajustes_definir_salvos_no_trakt(int noTrakt) {
 }
 int ajustes_fonte_biblioteca(void) {
   if (!bibliotecaFonteEscolhida && contalib_tem_conta()) return AJ_SALVOS_LOCAL;
-  return ajustes_fonte_resolver(valor[AJ_SALVOS_DEST], trakt_ativo(), simkl_ativo());
+  return ajustes_fonte_resolver3(valor[AJ_SALVOS_DEST], trakt_ativo(), simkl_ativo(), wetrakr_ativo());
 }
 void ajustes_definir_salvos_destino(int destino) {
-  if (destino < AJ_SALVOS_LOCAL || destino > AJ_SALVOS_SIMKL) return;
+  if (destino < AJ_SALVOS_LOCAL || destino > AJ_SALVOS_WETRAKR) return;
   bibliotecaFonteEscolhida = 1;
   valor[AJ_SALVOS_DEST] = destino;
   AJ_COM_ORIGEM(AJLOG_CENTRAL, gravar());
@@ -7329,6 +7336,17 @@ static const char *textoLeitura(int op) {
       default:             return i18n("conectar");
     }
   }
+  if (op == AJ_WETRAKR) {
+    if (wetrakr_aguardando()) return i18n("Limite atingido. Aguardando.");
+    if (wetrakr_ativo()) return i18n("Sair da conta");
+    switch (wetrakrauth_estado()) {
+      case WTK_LIGADO:     return i18n("Sair da conta");
+      case WTK_PEDINDO:    return i18n("preparando…");
+      case WTK_AGUARDANDO: return i18n("aguardando");
+      case WTK_ERRO:       return i18n("falhou");
+      default:             return i18n("conectar");
+    }
+  }
   if (op == AJ_PLUGINS) {
     if (!plugins_disponivel()) return i18n("Indisponível nesta plataforma");
     if (!plugins_ligado()) return i18n("Desligado");
@@ -8090,6 +8108,7 @@ static const char *ajudaOpcaoBase(int op) {
     case AJ_PLUGINS: return "Scrapers em JavaScript dos repositórios de plugins do Nuvio, como mais uma fonte na lista, ao lado dos add-ons. Os repositórios vêm da sua conta. Desligado por padrão.";
     case AJ_TRAKT: return "Conecta a sua conta do Trakt para marcar o que assistiu e usar a sua lista.";
     case AJ_SIMKL: return "Conecta a sua conta do Simkl, uma alternativa ao Trakt para acompanhar séries.";
+    case AJ_WETRAKR: return "Conecta a sua conta do WeTrakr para scrobble, histórico, retomada e planning.";
     case AJ_DISCORD: return "Mostra no seu perfil do Discord o que você está assistindo, com o cartaz e o tempo. Só sai alguma coisa enquanto um vídeo toca neste perfil.";
     case AJ_SAIR: return "Sai da conta nesta TV e apaga daqui a sessão, os addons e o progresso guardados.";
     case AJ_LIMPAR_CACHE: return "Remove arquivos temporários. Mantém perfis, contas, progresso e addons.";
@@ -8229,6 +8248,8 @@ static const char *efeitoOpcao(int op) {
       // sem explicacao. Mesma frase de simkl.h, que as outras telas usam.
       if (valor[op] == AJ_CWF_SIMKL && !simklauth_token()[0])
         return "Vincule o Simkl em Ajustes: sem o vínculo, a fileira fica vazia.";
+      if (valor[op] == AJ_CWF_WETRAKR && !wetrakr_ativo())
+        return "Vincule o WeTrakr em Ajustes: sem o vínculo, a fileira fica vazia.";
       return "Vale para este perfil. Ao mudar, a fileira é remontada na hora.";
     case AJ_IDIOMA:
       return "Ao mudar, as fileiras são remontadas para os títulos saírem no idioma novo.";
@@ -8246,8 +8267,8 @@ static const char *efeitoOpcao(int op) {
       return "Pede o OK duas vezes. Para voltar é preciso entrar de novo pelo QR.";
     case AJ_SALVOS_DEST:
       return "Escolhe de onde vem a Biblioteca e para onde o + também publica. A lista desta TV recebe o título em todos os casos.";
-    case AJ_TRAKT: case AJ_SIMKL:
-      return (op == AJ_TRAKT ? traktauth_estado() == TRA_LIGADO : simklauth_estado() == SMK_LIGADO)
+    case AJ_TRAKT: case AJ_SIMKL: case AJ_WETRAKR:
+      return (op == AJ_TRAKT ? traktauth_estado() == TRA_LIGADO : op == AJ_SIMKL ? simklauth_estado() == SMK_LIGADO : wetrakr_ativo())
         ? "conectado — OK desconecta"
         : "OK abre o vínculo, com QR e código. As setas laterais não fazem nada nesta linha.";
     case AJ_ADDONS: case AJ_DISCORD: case AJ_PLUGINS:
@@ -8937,7 +8958,7 @@ static int passoAdiante(int op, int dir) {
     // Ao girar, pula o que esta TV nao suporta (o 512 numa TV de 160 so enganaria).
     for (k = 0; k < n; k++) {
       v = (v + (dir > 0 ? 1 : n - 1)) % n;
-      if (op == AJ_SALVOS_DEST && !ajustes_fonte_oferecida(v, trakt_ativo(), simkl_ativo())) continue;
+      if (op == AJ_SALVOS_DEST && !ajustes_fonte_oferecida3(v, trakt_ativo(), simkl_ativo(), wetrakr_ativo())) continue;
       if (op != AJ_TEX_MB || !texAcima(v)) return v;
     }
     return 0; }
@@ -9587,7 +9608,7 @@ static int definirValorDireto(int op, int novo) {
       (OPCOES[op].tipo != OP_ESCOLHA && OPCOES[op].tipo != OP_NUMERO)) return 0;
   novo = limita(op, novo);
   if (ajFonte(op)) return ajFonteAplicar(op, novo);
-  if (op == AJ_SALVOS_DEST && !ajustes_fonte_oferecida(novo, trakt_ativo(), simkl_ativo())) return 0;
+  if (op == AJ_SALVOS_DEST && !ajustes_fonte_oferecida3(novo, trakt_ativo(), simkl_ativo(), wetrakr_ativo())) return 0;
   if(op==AJ_GUIA_ORDEM) {
     antes=valor[op];valor[op]=novo;
     if(!gravar()) { valor[op]=antes;return 0; }
@@ -9747,14 +9768,17 @@ static void eventoTela(const SDL_Event *e) {
   // tela responde ao controle.
   { TraEstado ta = traktauth_estado();
     SmkEstado sa = simklauth_estado();
+    WtkEstado wa = wetrakrauth_estado();
     int traAtivo = !traktauth_aguardando() && (ta == TRA_PEDINDO || ta == TRA_AGUARDANDO || ta == TRA_ERRO);
     int smkAtivo = (sa == SMK_PEDINDO || sa == SMK_AGUARDANDO || sa == SMK_ERRO);
+    int wtkAtivo = (wa == WTK_PEDINDO || wa == WTK_AGUARDANDO || wa == WTK_ERRO);
     DisEstado da = discord_estado();
     int disAtivo = (da == DIS_PEDINDO || da == DIS_AGUARDANDO || da == DIS_ERRO);
-    if (traAtivo || smkAtivo || disAtivo) {
+    if (traAtivo || smkAtivo || wtkAtivo || disAtivo) {
       if (k == SDLK_ESCAPE || k == SDLK_AC_BACK || k == SDLK_BACKSPACE) {
         if (traAtivo) traktauth_cancelar();
         else if (smkAtivo) simklauth_cancelar();
+        else if (wtkAtivo) wetrakrauth_cancelar();
         else discord_cancelar();
       } else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) {
         if (disAtivo && da == DIS_ERRO) discord_comecar();
@@ -9763,6 +9787,7 @@ static void eventoTela(const SDL_Event *e) {
         // de digitar no celular.
         if (traAtivo && ta == TRA_ERRO) traktauth_comecar();
         else if (smkAtivo && sa == SMK_ERRO) simklauth_comecar();
+        else if (wtkAtivo && wa == WTK_ERRO) wetrakrauth_comecar();
       }
       return;
     } }
@@ -10003,6 +10028,11 @@ static void eventoTela(const SDL_Event *e) {
       else simklauth_comecar();
       return;
     }
+    if (focoOp == AJ_WETRAKR) {
+      if (wetrakr_ativo()) { wetrakrauth_desconectar(); wetrakr_esquecer(); desc_repetir(); }
+      else wetrakrauth_comecar();
+      return;
+    }
     if (focoOp == AJ_DISCORD) {
       if (discord_estado() == DIS_LIGADO) discord_esquecer(); else discord_comecar();
       return;
@@ -10015,6 +10045,8 @@ static void eventoTela(const SDL_Event *e) {
       traktauth_esquecer();
       simklauth_esquecer();
       simkl_esquecer();
+      wetrakrauth_esquecer();
+      wetrakr_esquecer();
       // A ordem e o liga/desliga das fileiras sao da home de QUEM SAIU, como a
       // ordem que vem da conta (ver catordem_esquecer). Sem isto, a proxima
       // pessoa herda a home montada pela anterior.
@@ -10807,7 +10839,7 @@ static AjPreview familiaPreviaOpcao(int op) {
     case AJ_PERFIL_ATIVO: case AJ_SYNC: case AJ_SAIR:
     case AJ_PERFIL_PESQ: case AJ_PERFIL_EDITAR: case AJ_PERFIL_INFANTIL: case AJ_ADDONS_PRINCIPAL: case AJ_PROVEDORES_ESCOPO: case AJ_ENQUETES:
       return AJPV_CONTA;
-    case AJ_SALVOS_DEST: case AJ_TRAKT: case AJ_SIMKL: case AJ_DISCORD: case AJ_HIST_CONTA: case AJ_SOCIAL:
+    case AJ_SALVOS_DEST: case AJ_TRAKT: case AJ_SIMKL: case AJ_WETRAKR: case AJ_DISCORD: case AJ_HIST_CONTA: case AJ_SOCIAL:
       return AJPV_RASTREIO;
     case AJ_VERSAO_I: case AJ_ATUALIZAR: case AJ_ENVIAR_LOG: case AJ_GUIA: case AJ_NOVIDADES20: case AJ_DICASCONTROLE: case AJ_APOIAR:
     case AJ_ENVIO_AUTO: case AJ_VER_REGISTRO: case AJ_LOG_REDE:
@@ -10913,6 +10945,7 @@ static void ajDesenharTudo(Uint32 agora) {
   // da tela.
   { TraEstado ta = traktauth_estado();
     SmkEstado sa = simklauth_estado();
+    WtkEstado wa = wetrakrauth_estado();
 #ifdef AJUSTES_TESTE
     if (ajVinculoTeste) desenhaVinculo("Trakt", "8F3K2QPA", "https://trakt.tv/activate", NULL, 1); else
 #endif
@@ -10922,6 +10955,9 @@ static void ajDesenharTudo(Uint32 agora) {
     else if (sa == SMK_PEDINDO || sa == SMK_AGUARDANDO || sa == SMK_ERRO)
       desenhaVinculo("Simkl", simklauth_codigo(), simklauth_url(),
                      simklauth_erro(), sa == SMK_AGUARDANDO);
+    else if (wa == WTK_PEDINDO || wa == WTK_AGUARDANDO || wa == WTK_ERRO)
+      desenhaVinculo("WeTrakr", wetrakrauth_codigo(), wetrakrauth_url(),
+                     wetrakrauth_erro(), wa == WTK_AGUARDANDO);
     else { DisEstado da = discord_estado();
       if (da == DIS_PEDINDO || da == DIS_AGUARDANDO || da == DIS_ERRO)
         desenhaVinculo("Discord", discord_codigo(), discord_url(),
@@ -10938,9 +10974,11 @@ int ajustes_edicao_ativa(void) { return uxEditor != 0; }
 int ajustes_relogio_cabe(void) {
   TraEstado ta = traktauth_estado();
   SmkEstado sa = simklauth_estado();
+  WtkEstado wa = wetrakrauth_estado();
   if (teclado_aberto() || (ajModalAberto() && !filAberta)) return 0;
   if (!traktauth_aguardando() && (ta == TRA_PEDINDO || ta == TRA_AGUARDANDO || ta == TRA_ERRO)) return 0;
   if (sa == SMK_PEDINDO || sa == SMK_AGUARDANDO || sa == SMK_ERRO) return 0;
+  if (wa == WTK_PEDINDO || wa == WTK_AGUARDANDO || wa == WTK_ERRO) return 0;
   return 1;
 }
 

@@ -24,6 +24,7 @@
 #include "recomenda.h"
 #include "trakt.h"
 #include "simkl.h"
+#include "wetrakr.h"
 #include "progresso.h"
 #include "contalib.h"
 #include "vistoep.h"
@@ -2793,6 +2794,7 @@ typedef struct {
 static int homeVistosReserva(void) {
   int reserva = trakt_ativo() ? 2 * TRAKT_LISTA_MAX : 0;
   if (ajustes_salvos_no_simkl() && simkl_ativo()) reserva += 300;
+  if (ajustes_salvos_no_wetrakr() && wetrakr_ativo()) reserva += 300;
   if (ajustes_jellyfin_ligado() && servidores_conectado()) reserva += SRV_ITENS_MAX;
   return reserva;
 }
@@ -3476,6 +3478,7 @@ static int montarContinuar(CatItem *saida, int max) {
   // e na Samsung (teto de 128 MiB do WebAssembly) nao se paga isso em BSS para
   // quem nunca vinculou o Simkl.
   CatItem *doSimkl = NULL;
+  CatItem *doWetrakr = NULL;
   int nT, nS = 0, nR = 0, nL, nJ = 0, i, j, fora = 0, repetidos = 0;
 
   // FONTE ESCOLHIDA EM AJUSTES (AJ_CWF_*). 0 = todas, 1 = so a conta Nuvio,
@@ -3497,6 +3500,7 @@ static int montarContinuar(CatItem *saida, int max) {
   int querConta = fonte == AJ_CWF_AMBAS || fonte == AJ_CWF_CONTA;
   int querTrakt = fonte == AJ_CWF_AMBAS || fonte == AJ_CWF_TRAKT;
   int querSimkl = (fonte == AJ_CWF_AMBAS || fonte == AJ_CWF_SIMKL) && simkl_ativo();
+  int querWetrakr = (fonte == AJ_CWF_AMBAS || fonte == AJ_CWF_WETRAKR) && wetrakr_ativo();
 
   if (max > CONT_MAX) max = CONT_MAX;
   __atomic_add_fetch(&cwGer, 1u, __ATOMIC_RELAXED);
@@ -3517,6 +3521,24 @@ static int montarContinuar(CatItem *saida, int max) {
   }
   if (fonte == AJ_CWF_SIMKL && !simkl_ativo())
     printf("[desc] continuar assistindo: fonte Simkl sem vinculo; fileira vazia\n");
+  if (querWetrakr) {
+    doWetrakr = (CatItem *)malloc(sizeof(CatItem) * CONT_MAX);
+    if (doWetrakr) {
+      int nW = wetrakr_continuar(doWetrakr, CONT_MAX);
+      nW = filtrarRemoto(doWetrakr, nW, wetrakr_e_a_seguir, &fora);
+      for (i = 0; i < nW; i++) {
+        int k, achou = -1;
+        for (k = 0; k < nR && achou < 0; k++)
+          if (mesmaObra(remotos[k], &doWetrakr[i])) achou = k;
+        if (achou < 0) { remotos[nR++] = &doWetrakr[i]; continue; }
+        repetidos++;
+        if (candidatoVence(&doWetrakr[i], remotos[achou]))
+          remotos[achou] = &doWetrakr[i];
+      }
+    }
+  }
+  if (fonte == AJ_CWF_WETRAKR && !wetrakr_ativo())
+    printf("[desc] continuar assistindo: fonte WeTrakr sem vinculo; fileira vazia\n");
 
   // TRAKT E SIMKL NA MESMA OBRA: progresso vence sugestao sem prova. Os dois
   // costumam concordar (muita gente sincroniza um no outro), e dois cards da
@@ -3545,8 +3567,8 @@ static int montarContinuar(CatItem *saida, int max) {
   nL = querConta ? continuarLocal(daConta, CONT_MAX) : 0;
   // Fonte "Conta" escolhida: a conta da o "a seguir" mesmo com Trakt/Simkl
   // vinculado (decisao do dono). Em "Ambas" ele continua sendo do vinculo.
-  if (querConta && (fonte == AJ_CWF_CONTA || (!trakt_ativo() && !simkl_ativo())))
-    nL = contaASeguir(daConta, nL, CONT_MAX, trakt_ativo() || simkl_ativo());
+  if (querConta && (fonte == AJ_CWF_CONTA || (!trakt_ativo() && !simkl_ativo() && !wetrakr_ativo())))
+    nL = contaASeguir(daConta, nL, CONT_MAX, trakt_ativo() || simkl_ativo() || wetrakr_ativo());
   else
     descCwoDefinir(cwo_conta_definir, NULL, 0);
 
@@ -3755,6 +3777,7 @@ static int montarContinuar(CatItem *saida, int max) {
              "mantidos os %d card(s) da tela\n", k);
       fflush(stdout);
       free(doSimkl);
+      free(doWetrakr);
       return k;
     }
   }
@@ -3765,6 +3788,7 @@ static int montarContinuar(CatItem *saida, int max) {
              saida[i].episodio, saida[i].progresso, juntos[i].ms,
              juntos[i].item >= daConta && juntos[i].item < daConta + CONT_MAX ? "conta"
              : doSimkl && juntos[i].item >= doSimkl && juntos[i].item < doSimkl + CONT_MAX ? "simkl"
+             : doWetrakr && juntos[i].item >= doWetrakr && juntos[i].item < doWetrakr + CONT_MAX ? "wetrakr"
              : "trakt");
   }
   // O que ja foi localizado antes entra AQUI, sem rede: a fileira nao pisca em
@@ -3777,6 +3801,7 @@ static int montarContinuar(CatItem *saida, int max) {
   fflush(stdout);
   // O lote do Simkl ja foi COPIADO para `saida` acima; nada mais aponta nele.
   free(doSimkl);
+  free(doWetrakr);
   return nJ;
 }
 
@@ -3865,6 +3890,7 @@ int desc_continuar_otimista(int indice) {
   novo = *ci;
   if (novo.progresso < ajustes_cw_minimo() || novo.progresso >= ajustes_cw_concluido()) return 0;
   if (ajustes_cw_fonte() == AJ_CWF_SIMKL && !simkl_ativo()) return 0;
+  if (ajustes_cw_fonte() == AJ_CWF_WETRAKR && !wetrakr_ativo()) return 0;
   if (!strcmp(novo.tipo, "series") && novo.temporada >= 0 && novo.episodio > 0) {
     char base[64];
     idbase_copiar(ci->imdb, base, sizeof base);
@@ -5386,6 +5412,25 @@ static void *montar(void *u) {
     novos = w - n;
     n = w;
     if (np) printf("[desc] plantowatch do Simkl: %d, %d novo(s) no catalogo\n", np, novos);
+  }
+  if (ajustes_fonte_biblioteca() == AJ_SALVOS_WETRAKR) {
+    int k, w, np, novos;
+    GARANTE(300);
+    np = wetrakr_planning(lote + n, cap - n < 300 ? cap - n : 300);
+    if (np < 0) np = 0;
+    for (k = n, w = n; k < n + np; k++) {
+      int jj, ja = 0;
+      for (jj = 0; jj < n; jj++)
+        if (!strcmp(lote[jj].imdb, lote[k].imdb)) {
+          lote[jj].naLista = 1; lote[jj].listaFontes |= lote[k].listaFontes; ja = 1; break;
+        }
+      if (ja) continue;
+      if (w != k) lote[w] = lote[k];
+      w++;
+    }
+    novos = w - n;
+    n = w;
+    if (np) printf("[desc] planning do WeTrakr: %d, %d novo(s) no catalogo\n", np, novos);
   }
   preservarFileirasAusentes(&lote, &n, &cap, filsLote, &nFilsLote);
   // Preservar uma linha antiga tambem respeita a vaga do Continuar em voo.

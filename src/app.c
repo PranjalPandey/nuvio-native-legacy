@@ -51,6 +51,8 @@
 #include "discord.h"
 #include "simklauth.h"
 #include "simkl.h"
+#include "wetrakrauth.h"
+#include "wetrakr.h"
 #include "listas.h"
 #include "text.h"
 #include "tex_cache.h"
@@ -3689,8 +3691,10 @@ static void perfilAbrirSessao(int antes) {
   addons_abrir_sessao();
   trakt_abrir_sessao();
   simkl_abrir_sessao();
+  wetrakr_abrir_sessao();
   traktauth_trocar_perfil(perfis_ativo());
   simklauth_trocar_perfil(perfis_ativo());
+  wetrakrauth_trocar_perfil(perfis_ativo());
   col_esquecer_perfil();
   // #488: a troca espera o ciclo da conta antes de montar a Home nova.
   if (antes > 0 && antes != perfis_ativo()) desc_esperar_conta();
@@ -5003,7 +5007,8 @@ void app_atualizar(float dt, Uint32 agora) {
   // integer compare per frame, no network here.
   if (servidores_passo()) desc_repetir_silencioso();
   simklauth_passo((unsigned)agora);
-  if (!player_aberto()) simkl_scrobble_retentar();
+  wetrakrauth_passo((unsigned)agora);
+  if (!player_aberto()) { simkl_scrobble_retentar(); wetrakr_scrobble_retentar(); }
 
   if (tela == TELA_ESCOLHA_PERFIL) {
     sync_passo((unsigned)agora);
@@ -5956,6 +5961,10 @@ void app_atualizar(float dt, Uint32 agora) {
       if (c && c->imdb[0] && ajustes_salvos_no_simkl()) {
         if (!simkl_ativo()) printf("[simkl] + sem vinculo: so na lista desta TV\n");
         else simkl_lista_tipo(c->imdb, c->tipo, entrar);
+      }
+      if (c && c->imdb[0] && ajustes_salvos_no_wetrakr()) {
+        if (!wetrakr_ativo()) printf("[wetrakr] + sem vinculo: so na lista desta TV\n");
+        else wetrakr_lista_tipo(c->imdb, c->tipo, entrar);
       }
       if (c) cat_definir_na_lista(i, entrar);
       if (c) ilhasalvar_aviso(c, entrar);   // o voo da capa e o "Salvo em ..." na ilha
@@ -7569,6 +7578,7 @@ void app_encerrar(void) {
   limparFonteVOD();
   player_encerrar();
   simkl_scrobble_drenar(3000);   // stop sem resposta fica em disco para retry
+  wetrakr_scrobble_drenar(3000);
   legsync_destruir();   // F05: join dos fios do AutoSync, depois do player
   discord_encerrar();   // a atividade some na hora, sem esperar o Discord notar a queda
   video_encerrar();    // solta o nome LS2 antes do processo sumir (deploy mata sem aviso)

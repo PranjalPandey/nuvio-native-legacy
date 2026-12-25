@@ -775,6 +775,7 @@ static int ajcNovaServicos(int sec, int op) {
     case AJ_SAIR: ajcSvSair(); return 1;
     case AJ_TRAKT: ajcSvLista(0); return 1;
     case AJ_SIMKL: ajcSvLista(1); return 1;
+    case AJ_WETRAKR: ajcSvLista(1); return 1;
     case AJ_SALVOS_DEST: ajcSvSalvos(); return 1;
     case AJ_CW_FONTE: ajcSvContinuar(); return 1;
     case AJ_HIST_CONTA: ajcSvHist(); return 1;

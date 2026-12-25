@@ -444,37 +444,46 @@ void  ajustes_definir_salvos_no_trakt(int noTrakt);
 void  ajustes_definir_salvos_destino(int destino);
 // 1 = o "+" tambem publica no Plan to Watch do Simkl (#110).
 int   ajustes_salvos_no_simkl(void);
+// 1 = o "+" tambem publica no Planning do WeTrakr (PR #4003).
+int   ajustes_salvos_no_wetrakr(void);
 // Os INDICES GRAVADOS de "Onde o + salva" (salvosDestino) e da fonte do
 // "Continuar assistindo" (cwFonteLocal). Sao contrato com o ajustes.txt de quem
 // ja usa o app: valor novo entra no fim, nunca no meio. tests/simkl_cw.sh
 // confere cada um contra o rotulo em ajustes.c.
-enum { AJ_SALVOS_LOCAL = 0, AJ_SALVOS_TRAKT = 1, AJ_SALVOS_SIMKL = 2 };
+enum { AJ_SALVOS_LOCAL = 0, AJ_SALVOS_TRAKT = 1, AJ_SALVOS_SIMKL = 2, AJ_SALVOS_WETRAKR = 3 };
 // FONTE DA BIBLIOTECA: a escolha gravada (AJ_SALVOS_*) vira a fonte efetiva
 // conforme o que esta vinculado. Escolha desvinculada cai no outro servico
 // ligado e, sem nenhum, na lista local. Pura, para o teste e para o selo.
-static inline int ajustes_fonte_resolver(int escolha, int trakt, int simkl) {
-  if (escolha == AJ_SALVOS_TRAKT) return trakt ? AJ_SALVOS_TRAKT : simkl ? AJ_SALVOS_SIMKL : AJ_SALVOS_LOCAL;
-  if (escolha == AJ_SALVOS_SIMKL) return simkl ? AJ_SALVOS_SIMKL : trakt ? AJ_SALVOS_TRAKT : AJ_SALVOS_LOCAL;
+static inline int ajustes_fonte_resolver3(int escolha, int trakt, int simkl, int wetrakr) {
+  if (escolha == AJ_SALVOS_TRAKT) return trakt ? AJ_SALVOS_TRAKT : simkl ? AJ_SALVOS_SIMKL : wetrakr ? AJ_SALVOS_WETRAKR : AJ_SALVOS_LOCAL;
+  if (escolha == AJ_SALVOS_SIMKL) return simkl ? AJ_SALVOS_SIMKL : trakt ? AJ_SALVOS_TRAKT : wetrakr ? AJ_SALVOS_WETRAKR : AJ_SALVOS_LOCAL;
+  if (escolha == AJ_SALVOS_WETRAKR) return wetrakr ? AJ_SALVOS_WETRAKR : trakt ? AJ_SALVOS_TRAKT : simkl ? AJ_SALVOS_SIMKL : AJ_SALVOS_LOCAL;
   return AJ_SALVOS_LOCAL;
 }
-// Escolha oferecida na linha: Nuvio sempre; Trakt/Simkl so vinculados. O valor
+static inline int ajustes_fonte_resolver(int escolha, int trakt, int simkl) {
+  return ajustes_fonte_resolver3(escolha, trakt, simkl, 0);
+}
+// Escolha oferecida na linha: Nuvio sempre; Trakt/Simkl/WeTrakr so vinculados. O valor
 // ja gravado e desvinculado continua lido (resolver acima), so nao e oferecido.
+static inline int ajustes_fonte_oferecida3(int escolha, int trakt, int simkl, int wetrakr) {
+  return escolha == AJ_SALVOS_TRAKT ? trakt : escolha == AJ_SALVOS_SIMKL ? simkl : escolha == AJ_SALVOS_WETRAKR ? wetrakr : 1;
+}
 static inline int ajustes_fonte_oferecida(int escolha, int trakt, int simkl) {
-  return escolha == AJ_SALVOS_TRAKT ? trakt : escolha == AJ_SALVOS_SIMKL ? simkl : 1;
+  return ajustes_fonte_oferecida3(escolha, trakt, simkl, 0);
 }
 // A Biblioteca mostra a lista do servico so quando ele e a fonte efetiva;
 // a conta Nuvio (contalib) so quando a fonte e a lista do Nuvio.
 static inline int ajustes_fonte_traz_trakt(int fonte)    { return fonte == AJ_SALVOS_TRAKT; }
 static inline int ajustes_fonte_traz_conta(int fonte)    { return fonte == AJ_SALVOS_LOCAL; }
 // So LOCAL traz os salvos locais desta TV: eles sao o feed Nuvio, nao um
-// terco extra de Trakt ou Simkl.
+// terco extra de Trakt, Simkl ou WeTrakr.
 static inline int ajustes_fonte_traz_locais(int fonte)   { return fonte == AJ_SALVOS_LOCAL; }
 // Texto do selo da aba Salvos para a fonte efetiva; a local o chamador resolve.
 static inline const char *ajustes_fonte_selo(int fonte) {
-  return fonte == AJ_SALVOS_TRAKT ? "TRAKT" : fonte == AJ_SALVOS_SIMKL ? "SIMKL" : "LOCAL";
+  return fonte == AJ_SALVOS_TRAKT ? "TRAKT" : fonte == AJ_SALVOS_SIMKL ? "SIMKL" : fonte == AJ_SALVOS_WETRAKR ? "WETRAKR" : "LOCAL";
 }
 int   ajustes_fonte_biblioteca(void);
-enum { AJ_CWF_AMBAS = 0, AJ_CWF_CONTA = 1, AJ_CWF_TRAKT = 2, AJ_CWF_SIMKL = 3 };
+enum { AJ_CWF_AMBAS = 0, AJ_CWF_CONTA = 1, AJ_CWF_TRAKT = 2, AJ_CWF_SIMKL = 3, AJ_CWF_WETRAKR = 4 };
 // Envio automatico do registro (Sobre). 1 = ligado.
 int   ajustes_envio_auto(void);
 // Forca da vinheta do fundo do titulo, 0..1 (1 = a medida do web).

@@ -1022,6 +1022,7 @@ static float ajPressao(void) {
 static int ajEstadoLigado(int op) {
   return (op == AJ_TRAKT && traktauth_estado() == TRA_LIGADO) ||
          (op == AJ_SIMKL && simklauth_estado() == SMK_LIGADO) ||
+         (op == AJ_WETRAKR && wetrakr_ativo()) ||
          (op == AJ_DISCORD && discord_estado() == DIS_LIGADO);
 }
 static const char *ajEstadoAcao(int op) {

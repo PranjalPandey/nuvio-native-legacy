@@ -85,6 +85,7 @@
 #include "sync.h"
 #include "traktauth.h"
 #include "simklauth.h"
+#include "wetrakrauth.h"
 #include "app.h"
 #include "registro.h"
 #include "desempenho.h"
@@ -1713,6 +1714,7 @@ int main(int argc, char **argv) {
   // Se a tela de escolha trocar o perfil, app.c chama traktauth_trocar_perfil.
   traktauth_carregar_perfil(perfis_ativo());
   simklauth_carregar_perfil(perfis_ativo());
+  wetrakrauth_carregar_perfil(perfis_ativo());
   NV_ETAPA("app_iniciar");
   arranque_etapa("app_iniciar");
   if (!app_iniciar(dirArte)) return 1;
