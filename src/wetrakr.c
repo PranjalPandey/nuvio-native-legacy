@@ -440,17 +440,17 @@ int wetrakr_corpo_historico_eps(char *dst, size_t tam, const char *imdb,
   jsw_chave(&w, "seasons");
   jsw_arr_ini(&w);
   for (i = 0; i < qtd; i++) {
-    int s = pares[i].t, dup = 0, j;
-    for (j = 0; j < i; j++) if (pares[j].t == s) { dup = 1; break; }
+    int s = pares[i].temporada, dup = 0, j;
+    for (j = 0; j < i; j++) if (pares[j].temporada == s) { dup = 1; break; }
     if (dup) continue;
     jsw_obj_ini(&w);
     jsw_ci(&w, "number", s);
     jsw_chave(&w, "episodes");
     jsw_arr_ini(&w);
     for (j = i; j < qtd; j++) {
-      if (pares[j].t != s) continue;
+      if (pares[j].temporada != s) continue;
       jsw_obj_ini(&w);
-      jsw_ci(&w, "number", pares[j].e);
+      jsw_ci(&w, "number", pares[j].episodio);
       if (visto) jsw_cs(&w, "tracked_at", ts);
       jsw_obj_fim(&w);
     }
