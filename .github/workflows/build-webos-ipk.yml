@@ -321,10 +321,10 @@ jobs:
 
           SHA256=$(sha256sum "$IPK_PATH" | awk '{print $1}')
           SIZE=$(stat -c%s "$IPK_PATH")
-          ICON_URI="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/icon-large-20.png"
+          ICON_URI="https://cdn.jsdelivr.net/gh/${GITHUB_REPOSITORY}@master/deploy/app/icon-large-20.png"
           SOURCE_URL="https://github.com/${GITHUB_REPOSITORY}"
           IPK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${IPK_NAME}"
-          MANIFEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/webosbrew.manifest.json"
+          MANIFEST_URL="https://cdn.jsdelivr.net/gh/${GITHUB_REPOSITORY}@master/webosbrew.manifest.json"
 
           python3 - "$APP_ID" "$VERSION" "$ICON_URI" "$SOURCE_URL" "$IPK_URL" "$SHA256" "$SIZE" "$MANIFEST_URL" <<'PY'
           import json, sys
@@ -345,6 +345,9 @@ jobs:
               },
               "ipkSize": size,
           }
+          with open("webosbrew.manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
           with open("dist/webosbrew.manifest.json", "w", encoding="utf-8") as f:
               json.dump(manifest, f, indent=2)
               f.write("\n")
@@ -397,17 +400,19 @@ jobs:
             --notes "Automated ARM webOS build from commit ${GITHUB_SHA}.
 
           Install via webOS Homebrew Channel using:
-          \`https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/repo.json\`"
+          \`https://cdn.jsdelivr.net/gh/${GITHUB_REPOSITORY}@master/repo.json\`"
 
-      - name: Commit and push updated repo.json
+      - name: Commit and push updated repo.json and manifest
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add repo.json
+          git add repo.json webosbrew.manifest.json
           if git diff --cached --quiet; then
-            echo "repo.json unchanged"
+            echo "repo.json and webosbrew.manifest.json unchanged"
             exit 0
           fi
           git commit -m "chore(release): update repo.json for ${{ steps.pkg.outputs.tag }} [skip ci]"
           git push origin HEAD:master
+          curl -fsS "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@master/repo.json" >/dev/null || true
+          curl -fsS "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@master/webosbrew.manifest.json" >/dev/null || true
