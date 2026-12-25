@@ -1,0 +1,409 @@
+name: Build webOS IPK & Update Homebrew Repo
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - 'src/**'
+      - 'rust/**'
+      - 'deploy/app/**'
+      - 'tools/arm.sh'
+      - 'tools/env.sh'
+      - 'tools/native-objects.mk'
+      - 'tools/build-ass-arm.sh'
+      - 'tools/build-dts-ffmpeg.sh'
+      - 'tools/build-dts-pipeline.sh'
+      - 'tools/build-dv7.sh'
+      - 'tools/rust-mkvcore.sh'
+      - 'tools/dv7/**'
+      - '.github/workflows/build-webos-ipk.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-webos-ipk
+  cancel-in-progress: false
+
+env:
+  SDK_URL: https://github.com/openlgtv/buildroot-nc4/releases/download/webos-a38c582/arm-webos-linux-gnueabi_sdk-buildroot-x86_64.tar.gz
+  SDK_ROOT: /opt/arm-webos-linux-gnueabi_sdk-buildroot
+  NUVIO_SYSROOT: /opt/arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot
+  NUVIO_ASS_ROOT: /opt/nuvio-ass
+  NUVIO_DTS_ROOT: /opt/nuvio-dts
+  NUVIO_ASS_LIBASS: "1"
+  NUVIO_DTS_FFMPEG: "1"
+  NUVIO_DV7: "1"
+  NUVIO_RUST_MKVCORE: "1"
+  RUST_VERSION: "1.88.0"
+
+jobs:
+  build-ipk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates curl file xz-utils binutils \
+            autoconf automake libtool make gcc g++ \
+            meson ninja-build pkg-config python3 \
+            ccache
+          sudo mkdir -p "$SDK_ROOT" "$NUVIO_ASS_ROOT" "$NUVIO_DTS_ROOT"
+          sudo chown -R "$USER:$USER" "$SDK_ROOT" "$NUVIO_ASS_ROOT" "$NUVIO_DTS_ROOT"
+
+      - name: Setup Node.js and ares-package
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install @webos-tools/cli
+        run: npm install -g @webos-tools/cli
+
+      - name: Cache webOS ARM SDK (x86_64 host)
+        id: cache-sdk
+        uses: actions/cache@v4
+        with:
+          path: /opt/arm-webos-linux-gnueabi_sdk-buildroot
+          key: webos-sdk-x86_64-a38c582
+
+      - name: Download and relocate webOS ARM SDK
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL "$SDK_URL" -o /tmp/sdk.tar.gz
+          tar -xzf /tmp/sdk.tar.gz -C /opt
+          rm -f /tmp/sdk.tar.gz
+          "$SDK_ROOT/relocate-sdk.sh"
+
+      - name: Add cross compiler to PATH
+        run: echo "$SDK_ROOT/bin" >> "$GITHUB_PATH"
+
+      - name: Cache static libass (ARM)
+        id: cache-ass
+        uses: actions/cache@v4
+        with:
+          path: /opt/nuvio-ass
+          key: nuvio-ass-arm-v1-${{ hashFiles('tools/build-ass-arm.sh') }}
+
+      - name: Build static libass (ARM)
+        if: steps.cache-ass.outputs.cache-hit != 'true'
+        run: |
+          CC=arm-webos-linux-gnueabi-gcc \
+          NUVIO_SYSROOT="$NUVIO_SYSROOT" \
+          NUVIO_ASS_ROOT="$NUVIO_ASS_ROOT" \
+            bash tools/build-ass-arm.sh
+
+      - name: Cache minimal LGPL FFmpeg for DTS (ARM)
+        id: cache-dts
+        uses: actions/cache@v4
+        with:
+          path: /opt/nuvio-dts
+          key: nuvio-dts-arm-v1-${{ hashFiles('tools/build-dts-ffmpeg.sh') }}
+
+      - name: Build minimal LGPL FFmpeg for DTS (ARM)
+        if: steps.cache-dts.outputs.cache-hit != 'true'
+        run: |
+          CC=arm-webos-linux-gnueabi-gcc \
+          NUVIO_SYSROOT="$NUVIO_SYSROOT" \
+          NUVIO_DTS_ROOT="$NUVIO_DTS_ROOT" \
+          NUVIO_DTS_JOBS="$(nproc)" \
+            sh tools/build-dts-ffmpeg.sh
+
+      - name: Setup Rust toolchain (1.88.0 + armv7-unknown-linux-gnueabi)
+        run: |
+          curl --proto "=https" --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup.sh
+          sh /tmp/rustup.sh -y --profile minimal --default-toolchain "$RUST_VERSION"
+          rm -f /tmp/rustup.sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustup" target add armv7-unknown-linux-gnueabi
+
+      - name: Cache Cargo & Rust targets
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/mkvcore/target
+            build/dv7/target
+          key: rust-arm-${{ env.RUST_VERSION }}-${{ hashFiles('rust/mkvcore/Cargo.lock', 'tools/dv7/Cargo.lock') }}
+          restore-keys: |
+            rust-arm-${{ env.RUST_VERSION }}-
+
+      - name: Build Rust mkvcore and DV7 converter (ARM)
+        run: |
+          export RUSTUP_HOME="$HOME/.rustup"
+          export CARGO_HOME="$HOME/.cargo"
+          export PATH="$CARGO_HOME/bin:$PATH"
+          RUST_LIB=$(NUVIO_RUST_EXTERNAL_PERSONALITY=1 bash tools/rust-mkvcore.sh armv7-unknown-linux-gnueabi)
+          echo "RUST_LIB=$RUST_LIB" >> "$GITHUB_ENV"
+          NUVIO_DV7_TARGET=armv7-unknown-linux-gnueabi bash tools/build-dv7.sh
+
+      - name: Generate local.properties from optional secrets
+        env:
+          NUVIO_SUPABASE_URL: ${{ secrets.NUVIO_SUPABASE_URL }}
+          NUVIO_SUPABASE_ANON_KEY: ${{ secrets.NUVIO_SUPABASE_ANON_KEY }}
+          TV_LOGIN_WEB_BASE_URL: ${{ secrets.TV_LOGIN_WEB_BASE_URL }}
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+          SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
+          SIMKL_APP_NAME: ${{ secrets.SIMKL_APP_NAME }}
+          WETRAKR_CLIENT_ID: ${{ secrets.WETRAKR_CLIENT_ID }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          NUVIO_REC_URL: ${{ secrets.NUVIO_REC_URL }}
+          DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
+        run: |
+          umask 077
+          {
+            for k in NUVIO_SUPABASE_URL NUVIO_SUPABASE_ANON_KEY TV_LOGIN_WEB_BASE_URL \
+                     TRAKT_CLIENT_ID TRAKT_CLIENT_SECRET SIMKL_CLIENT_ID SIMKL_APP_NAME \
+                     WETRAKR_CLIENT_ID TMDB_API_KEY NUVIO_REC_URL DISCORD_CLIENT_ID; do
+              printf '%s=%s\n' "$k" "${!k:-}"
+            done
+          } > local.properties
+
+      - name: Cross-compile nuvio-proto (ARM) and DTS adapters
+        run: |
+          set -euo pipefail
+          ENVF=$(mktemp /tmp/nuvio-arm-env.XXXXXXXX)
+          trap 'rm -f "$ENVF" /tmp/p2pmotor.o /tmp/arm-flags' EXIT
+          bash tools/env.sh --env-file "$ENVF"
+          while IFS='=' read -r _k _v; do
+            [ -n "$_k" ] && export "$_k=$_v"
+          done < "$ENVF"
+
+          SR="$NUVIO_SYSROOT"
+          ASS="$NUVIO_ASS_ROOT"
+          DTS="$NUVIO_DTS_ROOT"
+
+          ASS_CFLAGS="-DNV_ASS_LIBASS -I$ASS/include"
+          ASS_LIBS="-L$ASS/lib -Wl,--start-group -lass -lharfbuzz -lfribidi -lfreetype -Wl,--end-group"
+
+          DTS_CFLAGS="-DNV_DTS_FFMPEG -DNV_DTS_WEBOS_RECOVERY -DNV_DV7_CONVERSION -I$DTS/include"
+          DTS_LIBS="-L$DTS/lib -Wl,--start-group -lavformat -lavcodec -lswresample -lavutil -Wl,--end-group -lpthread -lm"
+
+          DV7_LIBS="build/dv7/libnuvio_dv7.a -ldl -lpthread -lm -lrt -Wl,-Bstatic -latomic -Wl,-Bdynamic -static-libgcc"
+          EXTRA_CFLAGS="-DNV_RUST_MKVCORE"
+
+          CC="ccache arm-webos-linux-gnueabi-gcc"
+
+          $CC -c src/p2pmotor.c -o /tmp/p2pmotor.o -O2 -DNV_WEBOS -D_FILE_OFFSET_BITS=64 $EXTRA_CFLAGS \
+            -I"$SR/usr/include" -I"$SR/usr/include/SDL2"
+
+          printf "%s\n" -O2 -DNV_WEBOS $EXTRA_CFLAGS $ASS_CFLAGS $DTS_CFLAGS \
+            -I"$SR/usr/include" -I"$SR/usr/include/SDL2" > /tmp/arm-flags
+
+          for k in NV_SUPABASE_URL NV_SUPABASE_ANON_KEY NV_TV_LOGIN_BASE NV_TRAKT_CLIENT_ID \
+                   NV_TRAKT_CLIENT_SECRET NV_SIMKL_CLIENT_ID NV_SIMKL_APP NV_WETRAKR_CLIENT_ID \
+                   NV_TMDB_API_KEY NV_SEEKR_API_KEY NV_REC_URL NV_DISCORD_CLIENT_ID NV_VERSAO; do
+            v="${!k:-}"
+            v=$(printf "%s" "$v" | sed 's/[\\"]/\\&/g')
+            printf '%s\n' "\"-D$k=\\\"$v\\\"\""
+          done >> /tmp/arm-flags
+
+          OBJDIR="build/arm-objects"
+          SOURCES=$(ls src/*.c src/dts/*.c | grep -v '^src/p2pmotor\.c$')
+          make -s -f tools/native-objects.mk -j "$(nproc)" CC="$CC" \
+            OBJDIR="$OBJDIR" SOURCES="$SOURCES" NATIVE_FLAGS=@/tmp/arm-flags
+
+          OBJECTS=()
+          for f in $(ls src/*.c | grep -v '^src/p2pmotor\.c$') src/dts/*.c; do
+            OBJECTS+=("$OBJDIR/${f%.c}.o")
+          done
+
+          arm-webos-linux-gnueabi-gcc "${OBJECTS[@]}" /tmp/p2pmotor.o -o nuvio-proto.arm \
+            -O2 -DNV_WEBOS $EXTRA_CFLAGS $ASS_CFLAGS $DTS_CFLAGS \
+            -DNV_SUPABASE_URL="\"${NV_SUPABASE_URL:-}\"" \
+            -DNV_SUPABASE_ANON_KEY="\"${NV_SUPABASE_ANON_KEY:-}\"" \
+            -DNV_TV_LOGIN_BASE="\"${NV_TV_LOGIN_BASE:-}\"" \
+            -DNV_TRAKT_CLIENT_ID="\"${NV_TRAKT_CLIENT_ID:-}\"" \
+            -DNV_TRAKT_CLIENT_SECRET="\"${NV_TRAKT_CLIENT_SECRET:-}\"" \
+            -DNV_SIMKL_CLIENT_ID="\"${NV_SIMKL_CLIENT_ID:-}\"" \
+            -DNV_SIMKL_APP="\"${NV_SIMKL_APP:-}\"" \
+            -DNV_WETRAKR_CLIENT_ID="\"${NV_WETRAKR_CLIENT_ID:-}\"" \
+            -DNV_TMDB_API_KEY="\"${NV_TMDB_API_KEY:-}\"" \
+            -DNV_SEEKR_API_KEY="\"${NV_SEEKR_API_KEY:-}\"" \
+            -DNV_REC_URL="\"${NV_REC_URL:-}\"" \
+            -DNV_DISCORD_CLIENT_ID="\"${NV_DISCORD_CLIENT_ID:-}\"" \
+            -DNV_VERSAO="\"${NV_VERSAO:-}\"" \
+            -I"$SR/usr/include" -I"$SR/usr/include/SDL2" \
+            "$RUST_LIB" -lSDL2 -lSDL2_image -lSDL2_ttf -lGLESv2 -lEGL \
+            -ldl -lpthread -lz -lm $ASS_LIBS $DTS_LIBS $DV7_LIBS \
+            -Wl,--export-dynamic-symbol=pthread_create -Wl,--exclude-libs,ALL
+
+          # Verify non-empty configured keys made it into the binary (never print values).
+          while IFS='=' read -r NOME VALOR; do
+            [ -z "$NOME" ] && continue
+            if [ -z "$VALOR" ]; then
+              echo "note: $NOME is empty"
+              continue
+            fi
+            if ! strings nuvio-proto.arm 2>/dev/null | grep -qF -- "$VALOR"; then
+              echo "ABORTED: $NOME was not embedded into nuvio-proto.arm" >&2
+              exit 1
+            fi
+          done < "$ENVF"
+
+          # Stage DV7 & DTS runtime assets matching tools/arm.sh
+          rm -rf deploy/app/licenses/dv7
+          mkdir -p deploy/app/licenses/dv7
+          cp build/dv7/licenses/* build/dv7/SOURCE.txt build/dv7/Cargo.lock deploy/app/licenses/dv7/
+
+          mkdir -p deploy/app/lib
+          find deploy/app/lib -maxdepth 1 -type f -name "dts-starfish-webos*.so" -delete
+          if [ -d deploy/app/licenses/dts ]; then
+            find deploy/app/licenses/dts -maxdepth 1 -type f \
+              \( -name "COPYING.LGPLv2.1" -o -name "SOURCE.txt" \) -delete
+          fi
+          bash tools/build-dts-pipeline.sh --in-container --output deploy/app/lib
+          mkdir -p deploy/app/licenses/dts
+          cp "$DTS/COPYING.LGPLv2.1" "$DTS/SOURCE.txt" deploy/app/licenses/dts/
+
+          cp nuvio-proto.arm deploy/app/nuvio-proto
+          rm -f local.properties
+
+      - name: Package and verify IPK
+        id: pkg
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 -c 'import json; print(json.load(open("deploy/app/appinfo.json"))["version"])')
+          APP_ID=$(python3 -c 'import json; print(json.load(open("deploy/app/appinfo.json"))["id"])')
+          TAG="v${VERSION}-build.${GITHUB_RUN_NUMBER}"
+
+          PALCO=$(mktemp -d /tmp/nuvio-arm-pacote.XXXXXXXX)
+          trap 'rm -rf "$PALCO"' EXIT
+          cp -R deploy/app "$PALCO/app"
+          rm -rf "$PALCO/app/art/cache"
+
+          ARQ_DE_PESSOA="trakt.txt addons.txt tmdb.txt mdblist.txt ajustes.txt progresso.txt nuvem.txt sessao.txt perfil.txt cliente.txt listas.txt guia-fav.txt debrid.txt fanart.txt p2p.txt seekr.txt seekr.txt.tmp"
+          ACERVO_DE_PESSOA="collections.json catalogo-rede.bin catalogo-rede.bin.tmp"
+          GLOB_DE_PESSOA="livetv-contas-p*.txt epg-conta-*.* m3u-p*.txt m3u-cache-p*.txt stalker-p*.txt xtream-p*.txt listas-p*.txt trakt-p*.txt trakt-fluxo*.txt simkl*.txt wetrakr*.txt conta-*.txt conta-*.txt.tmp discord-p*.txt discord-p*.txt.tmp jellyfin-p*.txt jellyfin-p*.txt.tmp emby-p*.txt emby-p*.txt.tmp plex-p*.txt plex-p*.txt.tmp debrid-*.txt provider-scope-*.txt fontefalha*.txt* fontesmortas-*.txt catalogo-*.bin catalogo-*.bin.tmp* guia-*-p*.txt* guia-cache*.bin* epg-extra.* epg-extra-p*.* epg-extra-m3u-p*.* recomendacoes*.txt recomendacoes*.json amigos-vistos*.txt"
+          for f in $ARQ_DE_PESSOA $ACERVO_DE_PESSOA; do rm -f "$PALCO/app/art/$f"; done
+          for g in $GLOB_DE_PESSOA; do rm -f "$PALCO"/app/art/$g; done
+          rm -rf "$PALCO/app/art/collections"
+
+          chmod 755 "$PALCO/app/nuvio-proto"
+          mkdir -p dist
+          ares-package "$PALCO/app" -o "$PALCO"
+          RAW_IPK=$(ls "$PALCO"/*.ipk | head -n 1)
+          IPK_NAME="${APP_ID}_${VERSION}_arm.ipk"
+          IPK_PATH="dist/${IPK_NAME}"
+          mv -f "$RAW_IPK" "$IPK_PATH"
+
+          # Verify contents inside data.tar.gz inside the ar archive
+          LISTA=$(cd "$PALCO" && ar x "$GITHUB_WORKSPACE/$IPK_PATH" && tar tzf data.tar.gz)
+          [ -n "$LISTA" ] || { echo "ABORTED: could not inspect IPK contents" >&2; exit 1; }
+
+          MODO=$(cd "$PALCO" && tar tvzf data.tar.gz | awk '/\/nuvio-proto$/ {print $1}')
+          if [ "$MODO" != "-rwxr-xr-x" ]; then
+            echo "ABORTED: nuvio-proto mode is '$MODO', expected -rwxr-xr-x" >&2
+            exit 1
+          fi
+
+          for f in lib/dts-starfish-webos3.so lib/dts-starfish-webos4.so \
+                   licenses/dts/COPYING.LGPLv2.1 licenses/dts/SOURCE.txt \
+                   licencas/p2p-avisos.txt; do
+            printf '%s\n' "$LISTA" | grep -qE "(^|/)$f$" || {
+              echo "ABORTED: IPK missing required file $f" >&2
+              exit 1
+            }
+          done
+
+          SHA256=$(sha256sum "$IPK_PATH" | awk '{print $1}')
+          SIZE=$(stat -c%s "$IPK_PATH")
+          ICON_URI="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG}/deploy/app/icon-large-20.png"
+          SOURCE_URL="https://github.com/${GITHUB_REPOSITORY}"
+          IPK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${IPK_NAME}"
+          MANIFEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/webosbrew.manifest.json"
+
+          python3 - "$APP_ID" "$VERSION" "$ICON_URI" "$SOURCE_URL" "$IPK_URL" "$SHA256" "$SIZE" "$MANIFEST_URL" <<'PY'
+          import json, sys
+          app_id, version, icon_uri, source_url, ipk_url, sha256, size_str, manifest_url = sys.argv[1:]
+          size = int(size_str)
+          manifest = {
+              "id": app_id,
+              "version": version,
+              "type": "native",
+              "title": "Nuvio (native legacy)",
+              "appDescription": "Unofficial native Nuvio client for LG webOS (with trailer fixes & WeTrakr)",
+              "iconUri": icon_uri,
+              "sourceUrl": source_url,
+              "rootRequired": False,
+              "ipkUrl": ipk_url,
+              "ipkHash": {
+                  "sha256": sha256,
+              },
+              "ipkSize": size,
+          }
+          with open("dist/webosbrew.manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+
+          repo = {
+              "paging": {
+                  "page": 1,
+                  "count": 1,
+                  "maxPage": 1,
+                  "itemsTotal": 1,
+                  "prevUrl": None,
+                  "nextUrl": None,
+              },
+              "packages": [
+                  {
+                      "id": app_id,
+                      "title": "Nuvio (native legacy)",
+                      "iconUri": icon_uri,
+                      "manifestUrl": manifest_url,
+                      "manifest": manifest,
+                      "pool": "main",
+                      "shortDescription": "Unofficial native Nuvio client for LG webOS (with trailer fixes & WeTrakr)",
+                  }
+              ],
+          }
+          with open("repo.json", "w", encoding="utf-8") as f:
+              json.dump(repo, f, indent=2)
+              f.write("\n")
+          PY
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "ipk_path=$IPK_PATH" >> "$GITHUB_OUTPUT"
+          echo "ipk_name=$IPK_NAME" >> "$GITHUB_OUTPUT"
+          echo "Built $IPK_NAME ($SIZE bytes, sha256=$SHA256)"
+
+      - name: Create GitHub Release and upload IPK + manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.pkg.outputs.tag }}"
+          VERSION="${{ steps.pkg.outputs.version }}"
+          gh release create "$TAG" \
+            "${{ steps.pkg.outputs.ipk_path }}" \
+            dist/webosbrew.manifest.json \
+            --title "Nuvio Legacy webOS ${VERSION} (${TAG})" \
+            --notes "Automated ARM webOS build from commit ${GITHUB_SHA}.
+
+          Install via webOS Homebrew Channel using:
+          \`https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/master/repo.json\`"
+
+      - name: Commit and push updated repo.json
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add repo.json
+          if git diff --cached --quiet; then
+            echo "repo.json unchanged"
+            exit 0
+          fi
+          git commit -m "chore(release): update repo.json for ${{ steps.pkg.outputs.tag }} [skip ci]"
+          git push origin HEAD:master
