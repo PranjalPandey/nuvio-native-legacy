@@ -321,7 +321,7 @@ jobs:
 
           SHA256=$(sha256sum "$IPK_PATH" | awk '{print $1}')
           SIZE=$(stat -c%s "$IPK_PATH")
-          ICON_URI="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG}/deploy/app/icon-large-20.png"
+          ICON_URI="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/icon-large-20.png"
           SOURCE_URL="https://github.com/${GITHUB_REPOSITORY}"
           IPK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${IPK_NAME}"
           MANIFEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/webosbrew.manifest.json"
@@ -391,11 +391,13 @@ jobs:
           gh release create "$TAG" \
             "${{ steps.pkg.outputs.ipk_path }}" \
             dist/webosbrew.manifest.json \
+            repo.json \
+            deploy/app/icon-large-20.png \
             --title "Nuvio Legacy webOS ${VERSION} (${TAG})" \
             --notes "Automated ARM webOS build from commit ${GITHUB_SHA}.
 
           Install via webOS Homebrew Channel using:
-          \`https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/master/repo.json\`"
+          \`https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/repo.json\`"
 
       - name: Commit and push updated repo.json
         run: |
