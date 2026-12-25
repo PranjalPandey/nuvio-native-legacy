@@ -22,11 +22,11 @@
         "iconUri": "https://cdn.jsdelivr.net/gh/PranjalPandey/nuvio-native-legacy@master/deploy/app/icon-large-20.png",
         "sourceUrl": "https://github.com/PranjalPandey/nuvio-native-legacy",
         "rootRequired": false,
-        "ipkUrl": "https://github.com/PranjalPandey/nuvio-native-legacy/releases/download/v2.0.8-build.3/space.nuvio.native.legacy_2.0.8_arm.ipk",
+        "ipkUrl": "https://github.com/PranjalPandey/nuvio-native-legacy/releases/download/v2.0.8-build.4/space.nuvio.native.legacy_2.0.8_arm.ipk",
         "ipkHash": {
-          "sha256": "8f1782a5d3d32ad7d1d7fd1c8c68ac8f4cf53b2de44a5879a56c08d8bb5875b8"
+          "sha256": "d4024fa7b8a5a1026a1cca82657ad82b1f73f92128cca021e7f9e30d8cd3cf0e"
         },
-        "ipkSize": 62947906
+        "ipkSize": 62948242
       },
       "pool": "main",
       "shortDescription": "Unofficial native Nuvio client for LG webOS (with trailer fixes & WeTrakr)"
